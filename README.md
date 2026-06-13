@@ -1,10 +1,10 @@
 <p>
-  <img src="banner.png" alt="pi-subagents" width="1100">
+  <img src="https://raw.githubusercontent.com/nicobailon/pi-subagents/main/banner.png" alt="pi-subagents" width="1100">
 </p>
 
 # pi-subagents
 
-Pi extension for delegating tasks to subagents with chains, parallel execution, TUI clarification, and async support.
+`pi-subagents` lets Pi delegate work to focused child agents. Use it for code review, scouting, implementation, parallel audits, saved workflows, background jobs, and anything else that benefits from a second or third set of model eyes.
 
 https://github.com/user-attachments/assets/702554ec-faaf-4635-80aa-fb5d6e292fd1
 
@@ -14,468 +14,749 @@ https://github.com/user-attachments/assets/702554ec-faaf-4635-80aa-fb5d6e292fd1
 pi install npm:pi-subagents
 ```
 
-To remove:
+That is the only required step. You can add optional pieces later.
+
+## Try this first
+
+You do not need to create agents, write config, or learn slash commands. After installing, ask Pi for delegation in plain language:
+
+```text
+Use reviewer to review this diff.
+```
+
+```text
+Ask oracle for a second opinion on my current plan.
+```
+
+```text
+Use scout to understand this code based on our discussion then ask me clarification questions.
+```
+
+```text
+Run parallel reviewers: one for correctness, one for tests, and one for unnecessary complexity.
+```
+
+That is enough to start.
+
+## What happens
+
+Pi is the parent session. A subagent is a focused child Pi session with its own job.
+
+When you ask for a subagent, Pi starts the child, gives it the task, and brings the result back. Foreground runs stream in the conversation. Background runs keep working and can be checked later.
+
+Installing the extension does not start an automatic reviewer in the background. It gives Pi a delegation tool. If you want every implementation reviewed, say that in your prompt or put it in your project instructions:
+
+```text
+When you finish implementing, run a reviewer subagent before summarizing.
+```
+
+## Good first prompts
+
+These cover most day-to-day use:
+
+```text
+Ask oracle for a second opinion on my current plan. Challenge assumptions and tell me what I might be missing.
+```
+
+```text
+Use oracle to help solve this hard bug. Have it inspect the code and propose the best next move before we edit anything.
+```
+
+```text
+Run parallel reviewers on this diff. I want one focused on correctness, one on tests, and one on unnecessary complexity.
+```
+
+```text
+Have worker implement this approved plan. Afterward, run parallel reviewers, summarize their feedback, and apply the fixes that make sense.
+```
+
+```text
+Run a review loop on this change until reviewers stop finding fixes worth doing, with a max of 3 rounds.
+```
+
+```text
+Use scout to understand the auth flow, then have planner turn that into an implementation plan.
+```
+
+Those are ordinary Pi requests. Pi decides whether to call `subagent`, which agent to use, and whether a chain or parallel run makes sense.
+
+## Common workflows
+
+| Want | Ask naturally |
+|------|---------------|
+| Get a second opinion | “Ask oracle to review this plan and challenge assumptions.” |
+| Solve a hard problem | “Use oracle to investigate this bug before we edit.” |
+| Review a diff | “Use reviewer to review this diff.” |
+| Run parallel reviewers | “Run reviewers for correctness, tests, and cleanup.” |
+| Implement then review | “Implement this, then review it.” |
+| Review until clean | “Run a review loop on this change with a max of 3 rounds.” |
+| Execute a plan carefully | “Have worker implement this approved plan, then run reviewers and apply the feedback.” |
+| Scout before planning | “Use scout to inspect the auth flow before planning.” |
+| Run in the background | “Run this in the background.” |
+| Browse agents | “Show me the available subagents.” |
+| Use a saved workflow | “Run the review chain on this branch.” |
+| See running work | “Show active async runs.” |
+| Check setup | “Check whether subagents are configured correctly.” |
+
+The extension ships with builtin agents you can use immediately.
+
+## Builtin agents in plain English
+
+| Agent | Use it when you want... |
+|-------|--------------------------|
+| `scout` | Fast local codebase recon: relevant files, entry points, data flow, risks, and where another agent should start. |
+| `researcher` | Web/docs research with sources: official docs, specs, benchmarks, recent changes, and a concise research brief. |
+| `planner` | A concrete implementation plan from existing context. It should read and plan, not edit code. |
+| `worker` | Implementation work, including approved oracle handoffs. It edits files, validates, and escalates unapproved decisions instead of guessing. |
+| `reviewer` | Code review and small fixes. It checks the implementation against the task/plan, tests, edge cases, and simplicity. |
+| `context-builder` | A stronger setup pass before planning: gathers code context and writes handoff material such as `context.md` and `meta-prompt.md`. |
+| `oracle` | A second opinion before acting. It challenges assumptions, catches drift, and recommends the safest next move without editing. |
+| `delegate` | A lightweight general delegate when you want a child agent that behaves close to the parent session. |
+
+A simple rule of thumb: use `scout` before you understand the code, `researcher` before you trust external facts, `planner` before a bigger change, `worker` to implement, `reviewer` to check, and `oracle` when the decision itself feels risky.
+
+## Changing a builtin agent's model
+
+Builtin agents inherit your current Pi default model by default. This keeps new installs from depending on a provider you may not have configured. If you want a role to use a specific model, set an override instead of copying the bundled agent file.
+
+For one run, put the override in the command:
+
+```text
+/run reviewer[model=anthropic/claude-sonnet-4:high] "Review this diff"
+```
+
+For a persistent override, edit settings. This example pins the reviewer everywhere, adds a backup model for provider failures, and keeps the other builtins on your normal default model:
+
+```json
+{
+  "subagents": {
+    "agentOverrides": {
+      "reviewer": {
+        "model": "anthropic/claude-sonnet-4",
+        "thinking": "high",
+        "fallbackModels": ["openai/gpt-5-mini"]
+      }
+    }
+  }
+}
+```
+
+Use `~/.pi/agent/settings.json` for a user override or `.pi/settings.json` for a project override. The same `agentOverrides` block can change `tools`, `skills`, inherited context, prompt text, or disable a builtin. If you want a totally different agent, create a user or project agent with the same name; for normal tweaks, prefer overrides.
+
+## Where running subagents show up
+
+Foreground runs stream progress in the conversation while they run. Use `timeoutMs` or its alias `maxRuntimeMs` when a foreground run must return within a wall-clock budget. When the timeout expires, running children are soft-interrupted, completed children stay in the result, and timed-out children return `timedOut: true` with a stable timeout message.
+
+Background runs keep working after control returns to you. Inspect active runs with `subagent({ action: "status" })`, or a specific run with `subagent({ action: "status", id: "..." })`.
+
+They also show a compact async widget and send completion notifications. Parallel background runs show per-agent progress instead of fake chain steps. Chains with parallel groups keep their grouped shape in progress and results, so failed or paused agents stay visible next to completed ones. When a child is explicitly allowed to fan out with `tools: subagent`, its nested runs appear under that parent child in the main status tree instead of being hidden inside the child process.
+
+You can also ask naturally:
+
+```text
+Show me the current async runs.
+```
+
+If something feels misconfigured, run:
+
+```text
+/subagents-doctor
+```
+
+or ask:
+
+```text
+Check whether subagents and intercom are set up correctly.
+```
+
+## Recommended orchestration pattern (scaffolding)
+
+Use orchestration as parent-agent guidance, not as a runtime workflow mode. For implementation work, the recommended loop is:
+
+```text
+clarify → planner → worker → fresh reviewers → worker
+```
+
+Use the optional prompt shortcuts below when you want the pattern to be repeatable.
+
+Packaged `planner`, `worker`, and `oracle` default to forked context when a launch omits `context`; pass `context: "fresh"` when you intentionally want a fresh child run.
+
+Child-safety boundaries are enforced at runtime. Spawned child sessions do not receive the bundled `pi-subagents` skill, and forked child context filtering removes parent-only subagent artifacts (including old hidden orchestration-instruction messages, slash/status/control messages, and prior parent `subagent` tool-call/tool-result history) while preserving ordinary prose and unrelated tool calls/results. By default, children do not register the `subagent` tool and receive boundary instructions that they are not the parent orchestrator and must not propose or run subagents. The explicit exception is an agent whose resolved builtin `tools` includes `subagent`; that child gets a child-safe `subagent` tool for the fanout work the parent assigned, still bounded by `maxSubagentDepth`.
+
+## Optional shortcuts
+
+The package includes reusable prompt templates for common workflows. You do not need them, but they are handy when you want the same shape every time:
+
+| Prompt | Use it for |
+|--------|------------|
+| `/parallel-review` | Launch fresh-context reviewers with distinct angles, then synthesize what to fix. |
+| `/review-loop` | Run parent-controlled worker, reviewer, and fix-worker cycles until clean or capped. |
+| `/parallel-research` | Combine `researcher` and `scout` for external evidence, local code context, and practical tradeoffs. |
+| `/parallel-context-build` | Run `context-builder` agents in parallel to produce planning handoff context and meta-prompts. |
+| `/parallel-handoff-plan` | Combine external research and `context-builder` passes into an implementation handoff plan and meta-prompt. |
+| `/gather-context-and-clarify` | Scout/research first, then ask the user the clarification questions that matter. |
+| `/parallel-cleanup` | Run review-only cleanup passes after implementation. |
+
+Add `autofix` to `/parallel-review` or `/parallel-cleanup` to apply only the synthesized fixes worth doing now after reviewers return.
+
+## Optional pi-intercom companion
+
+`pi-subagents` works without `pi-intercom`. Install `pi-intercom` only if you want child agents to talk back to the parent Pi session while they are running.
 
 ```bash
-npx pi-subagents --remove
+pi install npm:pi-intercom
 ```
 
-## Agents
+Most users do not call `intercom` directly. After `pi-intercom` is installed, `pi-subagents` can automatically give child agents a private coordination channel back to the parent session. The bridge recognizes the normal `pi install npm:pi-intercom` package install as well as legacy local extension checkouts.
 
-Agents are markdown files with YAML frontmatter that define specialized subagent configurations.
+Use it for work where the child might need a decision instead of guessing:
 
-**Agent file locations:**
-
-| Scope | Path | Priority |
-|-------|------|----------|
-| Builtin | `~/.pi/agent/extensions/subagent/agents/` | Lowest |
-| User | `~/.pi/agent/agents/{name}.md` | Medium |
-| Project | `.pi/agents/{name}.md` (searches up directory tree) | Highest |
-
-Use `agentScope` parameter to control discovery: `"user"`, `"project"`, or `"both"` (default; project takes priority).
-
-**Builtin agents:** The extension ships with ready-to-use agents — `scout`, `planner`, `worker`, `reviewer`, `context-builder`, and `researcher`. They load at lowest priority so any user or project agent with the same name overrides them. Builtin agents appear with a `[builtin]` badge in listings and cannot be modified through management actions (create a same-named user agent to override instead).
-
-> **Note:** The `researcher` agent uses `web_search`, `fetch_content`, and `get_search_content` tools which require the [pi-web-access](https://github.com/nicobailon/pi-web-access) extension. Install it with `pi install npm:pi-web-access`.
-
-**Agent frontmatter:**
-
-```yaml
----
-name: scout
-description: Fast codebase recon
-tools: read, grep, find, ls, bash, mcp:chrome-devtools  # mcp: requires pi-mcp-adapter
-extensions:                 # absent=all, empty=none, csv=allowlist
-model: claude-haiku-4-5
-thinking: high               # off, minimal, low, medium, high, xhigh
-skill: safe-bash, chrome-devtools  # comma-separated skills to inject
-output: context.md           # writes to {chain_dir}/context.md
-defaultReads: context.md     # comma-separated files to read
-defaultProgress: true        # maintain progress.md
-interactive: true            # (parsed but not enforced in v1)
----
-
-Your system prompt goes here (the markdown body after frontmatter).
+```text
+Run this implementation in the background. If the worker gets blocked or needs a product decision, have it ask me through intercom.
 ```
 
-The `thinking` field sets a default extended thinking level for the agent. At runtime it's appended as a `:level` suffix to the model string (e.g., `claude-sonnet-4-5:high`). If the model already has a thinking suffix (from a chain-clarify override), the agent's default is not double-applied.
-
-**Extension sandboxing**
-
-Use `extensions` in frontmatter to control which extensions a subagent can access:
-
-```yaml
-# Field absent: all extensions load (default behavior)
-
-# Empty field: no extensions
-extensions:
-
-# Allowlist specific extensions
-extensions: /abs/path/to/ext-a.ts, /abs/path/to/ext-b.ts
+```text
+Ask oracle to review this plan. If it sees a decision I need to make, have it ask me instead of assuming.
 ```
 
-Semantics:
-- `extensions` absent → all extensions load
-- `extensions:` empty → `--no-extensions`
-- `extensions: a,b` → `--no-extensions --extension a --extension b`
+The child can use one dedicated coordination tool:
 
-When `extensions` is present, it takes precedence over extension paths implied by `tools` entries.
+- `contact_supervisor`: the child contacts the parent/supervisor session that delegated the task. Use `reason: "need_decision"` for blocking decisions or clarification, and `reason: "progress_update"` for short non-blocking updates when a discovery changes the plan. Do not ask for clarification when the only conflict is review-only/no-edit versus progress-writing or artifact-writing instructions; no-edit wins.
 
-**MCP Tools**
+Child-side routine completion handoffs are still not expected. With the intercom bridge active, parent-side `pi-subagents` sends grouped completion results through `pi-intercom`: one grouped message per foreground parent `subagent` run and one per completed async result file. Acknowledged foreground delivery returns a compact receipt with artifact/session paths; if unacknowledged, the normal full output is preserved. Grouped messages include child intercom targets, full child summaries, and compact nested child summaries under the parent child that launched them.
 
-Agents can use MCP server tools directly (requires the [pi-mcp-adapter](https://github.com/nicobailon/pi-mcp-adapter) extension). Add `mcp:` prefixed entries to the `tools` field:
+If a child appears stalled, needs-attention notices can show up in the parent session with useful next actions, such as checking `subagent({ action: "status" })`, interrupting the run, or nudging the child.
 
-```yaml
-# All tools from a server
-tools: read, bash, mcp:chrome-devtools
+If messages do not show up, run:
 
-# Specific tools from a server
-tools: read, bash, mcp:github/search_repositories, mcp:github/get_file_contents
+```text
+/subagents-doctor
 ```
 
-| Syntax | Effect |
-|--------|--------|
-| `mcp:server-name` | All tools from that MCP server |
-| `mcp:server-name/tool_name` | One specific tool |
+For normal use, you do not need to configure anything. Advanced users can tune the bridge with `intercomBridge` in the configuration section below.
 
-The `mcp:` items are additive — they don't affect which builtins the agent gets. `tools: mcp:chrome-devtools` (with no regular tools listed) gives the agent all default builtins plus chrome-devtools tools. To restrict builtins, list them explicitly: `tools: read, bash, mcp:chrome-devtools`.
+At this point, you know enough to use the plugin. The rest of this README is reference material for exact command syntax, custom agents, saved chains, worktrees, and configuration.
 
-Subagents only get direct MCP tools when `mcp:` items are explicitly listed. Even if your `mcp.json` has `directTools: true` globally, a subagent without `mcp:` in its frontmatter won't get any direct tools — keeping it lean. The `mcp` proxy tool is still available for discovery if needed.
+## Direct commands
 
-The MCP adapter's metadata cache must be populated for direct tools to work. On the first session with a new MCP server, tools will only be available through the `mcp` proxy. Restart Pi after the first session and direct tools become available.
-
-**Resolution priority:** step override > agent frontmatter > disabled
-
-## Quick Commands
+Skip this section until you want exact syntax.
 
 | Command | Description |
 |---------|-------------|
-| `/run <agent> <task>` | Run a single agent with a task |
-| `/chain agent1 "task1" -> agent2 "task2"` | Run agents in sequence with per-step tasks |
-| `/parallel agent1 "task1" -> agent2 "task2"` | Run agents in parallel with per-step tasks |
-| `/agents` | Open the Agents Manager overlay |
+| `/run <agent> [task]` | Run one agent; omit the task for self-contained agents |
+| `/chain agent1 "task1" -> agent2 "task2"` | Run agents in sequence |
+| `/parallel agent1 "task1" -> agent2 "task2"` | Run agents in parallel |
+| `/run-chain <chainName> -- <task>` | Launch a saved `.chain.md` or `.chain.json` workflow |
+| `/subagents-doctor` | Show read-only setup diagnostics |
 
-All commands validate agent names locally and tab-complete them, then route through the tool framework for full live progress rendering. Results are sent to the conversation for the LLM to discuss.
+Commands validate agent names locally, support tab completion, and send results back into the conversation.
 
-### Per-Step Tasks
+### Per-step tasks
 
-Use `->` to separate steps and give each step its own task with quotes or `--`:
+Use `->` to separate steps and give each step its own task:
 
-```
-/chain scout "scan the codebase" -> planner "create implementation plan"
+```text
+/chain scout "scan the codebase" -> planner "create an implementation plan"
 /parallel scanner "find security issues" -> reviewer "check code style"
 ```
 
-Both double and single quotes work. The `--` delimiter also works: `/chain scout -- scan code -> planner -- analyze auth`.
+Both double and single quotes work. You can also use `--` as a delimiter:
 
-Steps without a task inherit behavior from the execution mode: chain steps get `{previous}` (output from the prior step), parallel steps get the first available task as a fallback.
-
-```
-/chain scout "analyze auth" -> planner -> implementer
-# scout: "analyze auth", planner: gets scout's output, implementer: gets planner's output
+```text
+/chain scout -- scan code -> planner -- analyze auth
 ```
 
-**Shared task (no `->`):** Space-separated agents with a single `--` task:
+Steps without a task inherit behavior from the execution mode. Chain steps get `{previous}`, the prior step’s output. Parallel steps use the first available task as a fallback.
 
+```text
+/chain scout "analyze auth" -> planner -> worker
+# scout gets "analyze auth"; planner gets scout output; worker gets planner output
 ```
+
+For a shared task, list agents and place one `--` before the task:
+
+```text
 /chain scout planner -- analyze the auth system
 /parallel scout reviewer -- check for security issues
 ```
 
-### Inline Per-Step Config
+### Inline per-step config
 
-Append `[key=value,...]` to any agent name to override its defaults:
+Append `[key=value,...]` to an agent name to override defaults for that step:
 
-```
+```text
 /chain scout[output=context.md] "scan code" -> planner[reads=context.md] "analyze auth"
 /run scout[model=anthropic/claude-sonnet-4] summarize this codebase
-/parallel scanner[output=scan.md] "find issues" -> reviewer[output=review.md] "check style"
+/parallel reviewer[skills=code-review+security] "review backend" -> reviewer[model=openai/gpt-5-mini] "review frontend"
 ```
 
 | Key | Example | Description |
 |-----|---------|-------------|
-| `output` | `output=context.md` | Write results to file (relative to chain dir for `/chain`/`/parallel`; for `/run`, absolute paths are used as-is and relative paths resolve against cwd) |
-| `reads` | `reads=a.md+b.md` | Read files before executing (`+` separates multiple) |
-| `model` | `model=anthropic/claude-sonnet-4` | Override model for this step |
-| `skills` | `skills=planning+review` | Override skills (`+` separates multiple) |
-| `progress` | `progress` | Enable progress tracking |
+| `output` | `output=context.md` | Write results to a file. For `/chain` and `/parallel`, relative paths live under the chain directory; for `/run`, relative paths resolve against cwd. |
+| `outputMode` | `outputMode=file-only` | Return only a concise file reference for saved output instead of the full saved content. Requires `output`; default is `inline`. |
+| `reads` | `reads=a.md+b.md` | Read files before executing. `+` separates multiple paths. |
+| `model` | `model=anthropic/claude-sonnet-4` | Override model for this step. |
+| `skills` | `skills=planning+review` | Override injected skills. `+` separates multiple skills. |
+| `progress` | `progress` | Enable progress tracking. |
 
-Set `output=false`, `reads=false`, or `skills=false` to explicitly disable.
+Set `output=false`, `reads=false`, or `skills=false` to disable that behavior explicitly. Do not use `output=false` for file-only returns; use `outputMode=file-only` with an `output` path.
 
-### Background Execution
+### Background and forked runs
 
-Add `--bg` at the end of any slash command to run in the background:
+Add `--bg` to run in the background:
 
+```text
+/run scout "audit the codebase" --bg
+/chain scout "analyze auth" -> planner "design refactor" -> worker --bg
+/parallel scout "scan frontend" -> scout "scan backend" --bg
 ```
-/run scout "full security audit of the codebase" --bg
-/chain scout "analyze auth system" -> planner "design refactor plan" -> worker --bg
-/parallel scout "scan frontend" -> scout "scan backend" -> scout "scan infra" --bg
+
+Add `--fork` to start each child from a real branched session created from the parent’s current leaf:
+
+```text
+/run reviewer "review this diff" --fork
+/chain scout "analyze this branch" -> planner "plan next steps" --fork
+/parallel scout "audit frontend" -> reviewer "audit backend" --fork
 ```
 
-Background tasks run asynchronously and notify you when complete. Check status with `subagent_status`.
+You can combine them in either order:
 
-## Agents Manager
+```text
+/run reviewer "review this diff" --fork --bg
+/run reviewer "review this diff" --bg --fork
+```
 
-Press **Ctrl+Shift+A** or type `/agents` to open the Agents Manager overlay — a TUI for browsing, viewing, editing, creating, and launching agents and chains.
+Background runs are detached. If the parent agent has other independent work, it should keep working. If it has nothing useful to do until the background result arrives, it should end the turn instead of running sleep or status-polling loops. Pi will deliver the completion when the run finishes.
 
-**Screens:**
+The `oracle` and `worker` builtins are designed for an explicit decision loop. A typical pattern is to ask `oracle` for diagnosis and a recommended execution prompt, then only run `worker` after the main agent approves that direction.
 
-| Screen | Description |
-|--------|-------------|
-| List | Browse all agents and chains with search/filter, scope badges, chain badges |
-| Detail | View resolved prompt, frontmatter fields, recent run history |
-| Edit | Edit fields with specialized pickers (model, thinking, skills, prompt editor) |
-| Chain Detail | View chain steps with flow visualization and dependency map |
-| Parallel Builder | Build parallel execution slots, add same agent multiple times, per-slot task overrides |
-| Task Input | Enter task and launch with optional skip-clarify toggle |
-| New Agent | Create from templates (Blank, Scout, Planner, Implementer, Code Reviewer, Blank Chain) |
+## Clarify and launch UI
 
-**List screen keybindings:**
-- `↑↓` — navigate agents/chains
-- `Enter` — view detail
-- Type any character — search/filter
-- `Tab` — toggle selection (agents only)
-- `Ctrl+N` — new agent from template
-- `Ctrl+K` — clone current item
-- `Ctrl+D` or `Del` — delete current item
-- `Ctrl+R` — run selected (1 agent: launch, 2+: sequential chain)
-- `Ctrl+P` — open parallel builder (from selection or cursor agent)
-- `Esc` — clear query, then selection, then close overlay
+Chains open a clarify UI by default so you can preview and edit the workflow before it runs. Single and parallel tool calls can opt into the same flow with `clarify: true`; slash commands launch directly.
 
-**Parallel builder keybindings:**
-- `↑↓` — navigate slots
-- `Ctrl+A` — add agent (opens search picker)
-- `Del` or `Ctrl+D` — remove slot
-- `Enter` — edit per-slot task override
-- `Ctrl+R` — continue to task input (requires 2+ slots)
-- `Esc` — back to list
+Common clarify keys:
 
-**Task input keybindings:**
-- `Enter` — launch (or quick run if skip-clarify is on)
-- `Tab` — toggle skip-clarify (defaults to on for all manager launches)
-- `Esc` — back
+- `Enter` runs in the foreground, or in the background if background is toggled on
+- `Esc` cancels or backs out
+- `↑↓` moves between steps or tasks
+- `e` edits the task/template
+- `m` selects a model
+- `t` selects thinking level
+- `s` selects skills
+- `b` toggles background execution
+- `w` edits output/write behavior where supported
+- `r` edits reads where supported
+- `p` toggles progress tracking where supported
+Picker screens use `↑↓`, `Enter`, `Esc`, and type-to-filter. The full-screen editor supports word wrapping, paste, `Esc` to save, and `Ctrl+C` to discard.
 
-**Multi-select workflow:** Select agents with `Tab`, then press `Ctrl+R` for a sequential chain or `Ctrl+P` to open the parallel builder. The parallel builder lets you add the same agent multiple times, set per-slot task overrides, and launch N agents in parallel. Slots without a custom task use the shared task entered on the next screen.
+## Agents and chains
 
-## Chain Files
+Agents are markdown files with YAML frontmatter and a system prompt body. They define the specialist that will run in the child Pi process.
 
-Chains are `.chain.md` files stored alongside agent files. They define reusable multi-step pipelines.
-
-**Chain file locations:**
+Agent locations, lowest to highest priority:
 
 | Scope | Path |
 |-------|------|
-| User | `~/.pi/agent/agents/{name}.chain.md` |
-| Project | `.pi/agents/{name}.chain.md` |
+| Builtin | `~/.pi/agent/extensions/subagent/agents/` |
+| User | `~/.pi/agent/agents/**/*.md` |
+| Project | `.pi/agents/**/*.md` |
 
-**Format:**
+Project discovery also reads legacy `.agents/**/*.md` files. Nested subdirectories are discovered recursively. `.chain.md` files do not define agents. If both `.agents/` and `.pi/agents/` define the same parsed runtime agent name, `.pi/agents/` wins. Use `agentScope: "user" | "project" | "both"` to control discovery; `both` is the default and project definitions win runtime-name collisions.
 
-```markdown
+Builtin agents load at the lowest priority, so a user or project agent with the same name overrides them. They do not pin a provider model; they inherit your current Pi default model unless you set `subagents.agentOverrides.<name>.model`. `oracle` is an advisory reviewer that critiques direction and proposes an execution prompt without editing files. `worker` is the implementation agent for normal tasks and approved oracle handoffs.
+
+The `researcher` builtin uses `web_search`, `fetch_content`, and `get_search_content`; those require [pi-web-access](https://github.com/nicobailon/pi-web-access):
+
+```bash
+pi install npm:pi-web-access
+```
+
+### Builtin overrides
+
+You can override selected builtin fields without copying the whole agent. Overrides live in settings:
+
+- User: `~/.pi/agent/settings.json`
+- Project: `.pi/settings.json`
+
+Example:
+
+```json
+{
+  "subagents": {
+    "agentOverrides": {
+      "reviewer": {
+        "inheritProjectContext": false
+      }
+    }
+  }
+}
+```
+
+Supported override fields are `model`, `fallbackModels`, `thinking`, `systemPromptMode`, `inheritProjectContext`, `inheritSkills`, `defaultContext`, `disabled`, `skills`, `tools`, and `systemPrompt`. Use `defaultContext: false` in builtin overrides to clear an inherited context default. Project overrides beat user overrides.
+
+Set `disabled: true` to hide a builtin from runtime discovery and agent-facing `subagent({ action: "list" })` output. For bulk control, set `subagents.disableBuiltins: true` in settings.
+
+### Prompt assembly
+
+Subagents are designed to be narrow by default. Custom agents start with a clean system prompt and only the context you intentionally give them. They do not automatically inherit Pi’s whole base prompt, project instruction files, or discovered skills catalog.
+
+Use these fields when an agent should see more:
+
+| Field | Effect |
+|-------|--------|
+| `systemPromptMode: append` | Append the agent prompt to Pi’s normal base prompt. |
+| `inheritProjectContext: true` | Keep inherited project instructions from files like `AGENTS.md` and `CLAUDE.md`. |
+| `inheritSkills: true` | Let the child see Pi’s discovered skills catalog. |
+| `defaultContext: fork` | Use forked session context when a launch omits `context`; explicit `context: "fresh"` still wins. |
+
+Builtin agents opt into project instruction inheritance by default so they follow repo-specific rules out of the box. `delegate` also uses append mode because its job is orchestration inside the parent workflow.
+
+### Agent frontmatter
+
+A typical agent looks like this:
+
+```yaml
+---
+name: scout
+# Optional: registers this as code-analysis.scout while preserving name: scout
+package: code-analysis
+description: Fast codebase recon
+tools: read, grep, find, ls, bash, mcp:chrome-devtools
+extensions:
+model: claude-haiku-4-5
+fallbackModels: openai/gpt-5-mini, anthropic/claude-sonnet-4
+thinking: high
+systemPromptMode: replace
+inheritProjectContext: false
+inheritSkills: false
+skills: safe-bash, chrome-devtools
+output: context.md
+defaultReads: context.md
+defaultProgress: true
+completionGuard: false
+interactive: true
+maxSubagentDepth: 1
+maxExecutionTimeMs: 600000
+maxTokens: 50000
+---
+
+Your system prompt goes here.
+```
+
+Important fields:
+
+| Field | Notes |
+|-------|-------|
+| `package` | Optional package identifier. A file with `name: scout` and `package: code-analysis` registers as `code-analysis.scout`; serialization keeps `name` and `package` separate. |
+| `tools` | Builtin tool allowlist. `mcp:` entries select direct MCP tools when `pi-mcp-adapter` is installed. |
+| `extensions` | Omitted means normal extensions; empty means no extensions; comma-separated values allowlist specific extensions. |
+| `model` | Default model. Bare ids prefer the current provider when possible, then unique registry matches. |
+| `fallbackModels` | Ordered backup models for provider/model failures such as quota, auth, timeout, or unavailable model. Ordinary task failures do not trigger fallback. |
+| `thinking` | Appended as a `:level` suffix at runtime unless a suffix is already present. |
+| `systemPromptMode` | `replace` by default; `append` keeps Pi’s base prompt. |
+| `inheritProjectContext` | Keeps or strips inherited project instruction blocks. |
+| `inheritSkills` | Keeps or strips Pi’s discovered skills catalog. |
+| `defaultContext` | Optional `fresh` or `fork` launch context default for this agent. |
+| `skills` | Injects specific skills directly, regardless of `inheritSkills`. |
+| `output` | Default single-agent output file. |
+| `defaultReads` | Files to read before running in chain/parallel behavior. |
+| `defaultProgress` | Maintain `progress.md`. |
+| `completionGuard` | Set `false` only for non-implementation agents that may mention implementation words while using mutation-capable tools such as `bash`. |
+| `interactive` | Parsed for compatibility but not enforced in v1. |
+| `maxSubagentDepth` | Tightens nested delegation for this agent’s children. |
+| `maxExecutionTimeMs` | Stops each foreground or async child run for this agent after the given number of milliseconds. |
+| `maxTokens` | Stops each foreground or async child run for this agent when observed input plus output tokens reach the limit. Token enforcement is best-effort because usage is reported after model events arrive. |
+
+### Tool and extension selection
+
+If `tools` is omitted, `pi-subagents` does not pass `--tools`, so the child gets Pi’s normal builtin tools. If `tools` is present, regular tool names become an explicit allowlist. `mcp:` entries are split out and forwarded as direct MCP selections. Path-like `tools` entries, such as extension paths or `.ts`/`.js` files, are treated as tool-extension paths rather than builtin tool names. Agents that declare only known read-only builtin tools skip the implementation completion guard, but `bash`, unknown tools, and MCP tools stay mutation-capable. Use `completionGuard: false` for bash-enabled validators or advisors that should never be judged as implementation agents.
+
+Examples:
+
+- `tools` omitted and `extensions` omitted: normal builtins and normal extensions.
+- `tools: mcp:chrome-devtools`: normal builtins plus direct Chrome DevTools MCP tools.
+- `tools: read, bash, mcp:chrome-devtools`: only `read` and `bash` as builtins, plus direct Chrome DevTools MCP tools.
+- `tools: subagent, read`: a child-safe `subagent` tool is available inside that child so it can run explicitly assigned nested fanout.
+
+Direct MCP tools require [pi-mcp-adapter](https://github.com/nicobailon/pi-mcp-adapter). Subagents only receive direct MCP tools when `mcp:` entries are listed in their frontmatter; global `directTools: true` in `mcp.json` is not enough by itself. The generic `mcp` proxy tool can still be used for discovery when available. The adapter caches tool metadata at startup, so after connecting a new MCP server for the first time, restart Pi before relying on direct tools. An `mcp:` entry named `subagent` does not authorize nested fanout; only the builtin `subagent` tool name does.
+
+`extensions` controls child extension loading:
+
+```yaml
+# Omitted: all normal extensions load
+
+# Empty: no extensions
+extensions:
+
+# Allowlist
+extensions: /abs/path/to/ext-a.ts, /abs/path/to/ext-b.ts
+```
+
+When `extensions` is present, it takes precedence over extension paths implied by `tools` entries.
+
+## Chain files
+
+Chains are reusable workflows stored separately from agent files. Use `.chain.md` for simple sequential saved chains. Use `.chain.json` when a chain needs dynamic fanout.
+
+| Scope | Path |
+|-------|------|
+| User | `~/.pi/agent/chains/**/*.chain.md`, `~/.pi/agent/chains/**/*.chain.json` |
+| Project | `.pi/chains/**/*.chain.md`, `.pi/chains/**/*.chain.json` |
+
+Nested subdirectories are discovered recursively. If both `.chain.md` and `.chain.json` define the same parsed runtime chain name in the same scope, `.chain.json` wins. If user and project scopes define the same parsed runtime chain name, the project chain wins. Chains support the same optional `package` frontmatter as agents; `name: review-flow` plus `package: code-analysis` runs as `code-analysis.review-flow`.
+
+Example:
+
+```md
 ---
 name: scout-planner
 description: Gather context then plan implementation
 ---
 
 ## scout
+phase: Context
+label: Map auth flow
+as: context
 output: context.md
 
 Analyze the codebase for {task}
 
 ## planner
+phase: Planning
+label: Implementation plan
 reads: context.md
 model: anthropic/claude-sonnet-4-5:high
 progress: true
 
-Create an implementation plan based on {previous}
+Create an implementation plan based on {outputs.context}
 ```
 
-Each `## agent-name` section defines a step. Config lines (`output`, `reads`, `model`, `skills`, `progress`) go immediately after the header. A blank line separates config from the task text. Chains support the same three-state semantics as tool params: omitted (inherit from agent), value (override), `false` (disable).
+Each `.chain.md` `## agent-name` section is a step. Config lines such as `phase`, `label`, `as`, `outputSchema`, `output`, `outputMode`, `reads`, `model`, `skills`, and `progress` go immediately after the header. A blank line separates config from task text. In saved `.chain.md` files, `outputSchema` is a path to a JSON Schema file; direct tool calls and `.chain.json` files can pass the schema object inline.
 
-Chains can be created from the Agents Manager template picker ("Blank Chain"), or saved from the chain-clarify TUI during execution.
+For `output`, `reads`, `skills`, and `progress`, chain behavior is three-state: omitted inherits from the agent, a value overrides, and `false` disables.
 
-## Features (beyond base)
+Use `phase` to group related work in status output, `label` for a readable step name, and `as` to store a successful step or parallel task result for later `{outputs.name}` references. Duplicate `as` names, invalid identifiers, and unknown output references fail before child execution.
 
-- **Slash Commands**: `/run`, `/chain`, `/parallel` with tab-completion and live progress
-- **Agents Manager Overlay**: Browse, view, edit, create, delete, and launch agents/chains from a TUI (`Ctrl+Shift+A`)
-- **Management Actions**: LLM can list, inspect, create, update, and delete agent/chain definitions via `action` field
-- **Chain Files**: Reusable `.chain.md` files with per-step config, saveable from the clarify TUI
-- **Multi-select & Parallel**: Select agents in the overlay, launch as chain or parallel
-- **Run History**: Per-agent JSONL recording of task, exit code, duration; shown on detail screen
-- **Thinking Level**: First-class `thinking` frontmatter field with picker UI and runtime suffix application
-- **Agent Templates**: Create agents from presets (Scout, Planner, Implementer, Code Reviewer, Blank Chain)
-- **Skill Injection**: Agents declare skills in frontmatter; skills get injected into system prompts
-- **Parallel-in-Chain**: Fan-out/fan-in patterns with `{ parallel: [...] }` steps within chains
-- **Chain Clarification TUI**: Interactive preview/edit of chain templates and behaviors before execution
-- **Agent Frontmatter Extensions**: Agents declare default chain behavior (`output`, `defaultReads`, `defaultProgress`, `skill`)
-- **Chain Artifacts**: Shared directory at `<tmpdir>/pi-chain-runs/{runId}/` for inter-step files
-- **Solo Agent Output**: Agents with `output` write to temp dir and return path to caller
-- **Live Progress Display**: Real-time visibility during sync execution showing current tool, recent output, tokens, and duration
-- **Output Truncation**: Configurable byte/line limits via `maxOutput`
-- **Debug Artifacts**: Input/output/JSONL/metadata files per task
-- **Session Logs**: JSONL session files with paths shown in output
-- **Async Status Files**: Durable `status.json`, `events.jsonl`, and markdown logs for async runs
-- **Async Widget**: Lightweight TUI widget shows background run progress
-- **Session-scoped Notifications**: Async completions only notify the originating session
+Dynamic fanout is available only through direct `subagent({ chain: [...] })` JSON or saved `.chain.json` files. It expands an array from a prior structured named output, runs one child template per item, and stores the ordered collection under `collect.as`. The source must be structured output; prose is never parsed. `expand.maxItems` is required, over-limit arrays fail, nested fanout and arbitrary expressions are not supported, and `.chain.md` has no dynamic syntax in this release.
 
-## Modes
-
-| Mode | Async Support | Notes |
-|------|---------------|-------|
-| Single | Yes | `{ agent, task }` - agents with `output` write to temp dir |
-| Chain | Yes | `{ chain: [{agent, task}...] }` with `{task}`, `{previous}`, `{chain_dir}` variables |
-| Parallel | Yes | `{ tasks: [{agent, task}...] }` - via TUI toggle or converted to chain for async |
-
-All modes support background/async execution. For programmatic async, use `clarify: false, async: true`. For interactive async, use `clarify: true` and press `b` in the TUI to toggle background mode before running. Chains with parallel steps (`{ parallel: [...] }`) run concurrently with configurable `concurrency` and `failFast` options.
-
-**Clarify TUI for single/parallel:**
-
-Single and parallel modes also support the clarify TUI for previewing/editing parameters before execution. Unlike chains, they default to no TUI - use `clarify: true` to enable:
-
-```typescript
-// Single agent with clarify TUI
-{ agent: "scout", task: "Analyze the codebase", clarify: true }
-
-// Parallel tasks with clarify TUI
-{ tasks: [{agent: "scout", task: "Analyze frontend"}, ...], clarify: true }
+```json
+{
+  "name": "dynamic-review",
+  "description": "Find review targets, fan out reviewers, then synthesize.",
+  "chain": [
+    {
+      "agent": "scout",
+      "task": "Return {\"items\":[{\"path\":\"...\",\"reason\":\"...\"}]} via structured_output.",
+      "as": "targets",
+      "outputSchema": { "type": "object" }
+    },
+    {
+      "expand": {
+        "from": { "output": "targets", "path": "/items" },
+        "item": "target",
+        "key": "/path",
+        "maxItems": 12
+      },
+      "parallel": {
+        "agent": "reviewer",
+        "label": "Review {target.path}",
+        "task": "Review {target.path}. Reason: {target.reason}",
+        "outputSchema": { "type": "object" }
+      },
+      "collect": { "as": "reviews" },
+      "concurrency": 4
+    },
+    {
+      "agent": "worker",
+      "task": "Synthesize fixes from {outputs.reviews}"
+    }
+  ]
+}
 ```
 
-**Clarification TUI keybindings:**
+Create simple `.chain.md` chains by writing files directly or with the `subagent({ action: "create", config: ... })` management action. Create dynamic `.chain.json` chains by writing the JSON file directly. Run saved chains with natural language or:
 
-*Navigation mode:*
-- `Enter` - Run (foreground) or launch in background if `b` is toggled on
-- `Esc` - Cancel
-- `↑↓` - Navigate between steps/tasks (parallel, chain)
-- `e` - Edit task/template (all modes)
-- `m` - Select model (all modes)
-- `t` - Select thinking level (all modes)
-- `s` - Select skills (all modes)
-- `b` - Toggle background/async execution (all modes) — shows `[b]g:ON` when enabled
-- `w` - Edit writes/output file (single, chain only)
-- `r` - Edit reads list (chain only)
-- `p` - Toggle progress tracking (chain only)
-- `S` - Save current overrides to agent's frontmatter file (all modes)
-- `W` - Save chain configuration to a `.chain.md` file (chain only)
+```text
+/run-chain scout-planner -- refactor authentication
+```
 
-*Model selector mode:*
-- `↑↓` - Navigate model list
-- `Enter` - Select model
-- `Esc` - Cancel (keep current model)
-- Type to filter (fuzzy search by model name or provider)
+## Chain variables
 
-*Thinking level selector mode:*
-- `↑↓` - Navigate level list
-- `Enter` - Select level
-- `Esc` - Cancel (keep current level)
+Task templates support:
 
-*Skill selector mode:*
-- `↑↓` - Navigate skill list
-- `Space` - Toggle skill selection
-- `Enter` - Confirm selection
-- `Esc` - Cancel (keep current skills)
-- Type to filter (fuzzy search by name or description)
+| Variable | Description |
+|----------|-------------|
+| `{task}` | Original task from the first step. |
+| `{previous}` | Output from the prior step, or aggregated output from a parallel step. |
+| `{chain_dir}` | Path to the chain artifact directory. |
+| `{outputs.name}` | Text value from a prior step or completed parallel task with `as: "name"`. |
 
-*Edit mode (full-screen editor with word wrapping):*
-- `Esc` - Save changes and exit
-- `Ctrl+C` - Discard changes and exit
-- `←→` - Move cursor left/right
-- `Alt+←→` - Move cursor by word
-- `↑↓` - Move cursor up/down by display line (auto-scrolls)
-- `Page Up/Down` or `Shift+↑↓` - Move cursor by viewport (12 lines)
-- `Home/End` - Start/end of current display line
-- `Ctrl+Home/End` - Start/end of text
-- `Alt+Backspace` - Delete word backward
-- Paste supported (multi-line in multi-line editors)
+Parallel outputs are aggregated with clear separators before being passed to the next step:
+
+```text
+=== Parallel Task 1 (worker) ===
+...
+
+=== Parallel Task 2 (worker) ===
+...
+```
 
 ## Skills
 
-Skills are specialized instructions loaded from SKILL.md files and injected into the agent's system prompt.
+Skills are `SKILL.md` files injected into an agent’s system prompt.
 
-**Skill locations (project-first precedence):**
-- Project: `.pi/skills/{name}/SKILL.md`
-- Project packages: `.pi/npm/node_modules/*` via `package.json -> pi.skills`
-- Project settings: `.pi/settings.json -> skills`
-- User: `~/.pi/agent/skills/{name}/SKILL.md`
-- User packages: `~/.pi/agent/npm/node_modules/*` via `package.json -> pi.skills`
-- User settings: `~/.pi/agent/settings.json -> skills`
+Discovery uses project-first precedence:
 
-**Usage:**
-```typescript
-// Agent with skills from frontmatter
-{ agent: "scout", task: "..." }  // uses agent's default skills
+1. `.pi/skills/{name}/SKILL.md`
+2. Project packages and project settings packages via `package.json -> pi.skills`
+3. Current task cwd package via `package.json -> pi.skills`
+4. `.pi/settings.json -> skills`
+5. `~/.pi/agent/skills/{name}/SKILL.md`
+6. User packages and user settings packages via `package.json -> pi.skills`
+7. `~/.pi/agent/settings.json -> skills`
 
-// Override skills at runtime
+Use agent defaults, override them at runtime, or disable them:
+
+```ts
+{ agent: "scout", task: "..." }
 { agent: "scout", task: "...", skill: "tmux, safe-bash" }
-
-// Disable all skills (including agent defaults)
 { agent: "scout", task: "...", skill: false }
-
-// Chain with chain-level skills (additive to agent skills)
-{ chain: [...], skill: "code-review" }
-
-// Chain step with skill override
-{ chain: [
-  { agent: "scout", skill: "safe-bash" },  // only safe-bash
-  { agent: "worker", skill: false }        // no skills at all
-]}
 ```
 
-**Skill injection format:**
+For chains, `skill` at the top level is additive. A step-level `skill` overrides that step; `false` disables skills for that step.
+
+Injected skills use this shape:
+
 ```xml
 <skill name="safe-bash">
 [skill content from SKILL.md, frontmatter stripped]
 </skill>
 ```
 
-**Missing skills:** If a skill cannot be found, execution continues with a warning shown in the result summary.
+Missing skills do not fail execution. The result summary shows a warning.
 
-## Usage
+### Bundled skill
 
-**subagent tool:**
-```typescript
+The package bundles a `pi-subagents` skill that is automatically available to the parent agent when the extension is installed. It is for the orchestrating parent only: child subagents never receive it, and their context is explicitly filtered to strip parent-only orchestration instructions.
+
+What the bundled skill covers:
+- **Delegation patterns**: when to launch which agent, whether to use single, parallel, chain, or async mode, and whether to use fresh or forked context
+- **Prompt workflow recipes**: how to apply the packaged techniques directly with `subagent(...)` when the user describes the workflow in natural language instead of invoking a slash command. This includes parallel review, review-loop, parallel research, parallel context-build, parallel handoff-plan, gather-context-and-clarify, and parallel cleanup
+- **Role-agent prompting guidance**: compact contract prompts instead of long scripts, what to include in role-specific meta prompts, and retrieval budgets for researchers
+- **Safety boundaries**: child agents must not run subagents unless their resolved builtin tools explicitly include `subagent`, must not invent intercom targets, and must escalate unapproved decisions
+- **Intercom conventions**: when to ask vs send, and how parent-side result delivery works with `pi-intercom`
+- **Control and diagnostics**: attention signals, soft interrupts, status, and the `doctor` action
+
+If you are writing an agent that orchestrates subagents, the bundled skill helps it behave correctly without guessing the patterns. If you are a human user, you do not need to read it directly; the README and prompt shortcuts encode the same workflows in user-facing form.
+
+## Programmatic tool usage
+
+These are the parameters the LLM passes when it calls the `subagent` tool. Most users ask naturally or use slash commands instead.
+
+### Execution examples
+
+```ts
 // Single agent
 { agent: "worker", task: "refactor auth" }
 { agent: "scout", task: "find todos", maxOutput: { lines: 1000 } }
-{ agent: "scout", task: "investigate", output: false }  // disable file output
+{ agent: "scout", task: "investigate", output: false }
+{ agent: "scout", task: "write a large report", output: "reports/scout.md", outputMode: "file-only" }
 
-// Parallel (sync only)
-{ tasks: [{ agent: "scout", task: "a" }, { agent: "scout", task: "b" }] }
+// Forked context
+{ agent: "worker", task: "continue this thread", context: "fork" }
 
-// Chain with TUI clarification (default)
+// Parallel
+{ tasks: [{ agent: "scout", task: "a" }, { agent: "reviewer", task: "b" }] }
+{ tasks: [{ agent: "scout", task: "audit auth", count: 3 }] }
+{ tasks: [{ agent: "scout", task: "audit frontend" }, { agent: "reviewer", task: "audit backend" }], context: "fork" }
+
+// Chain
 { chain: [
   { agent: "scout", task: "Gather context for auth refactor" },
-  { agent: "planner" },  // task defaults to {previous}
-  { agent: "worker" },   // uses agent defaults for reads/progress
+  { agent: "planner" },
+  { agent: "worker" },
   { agent: "reviewer" }
 ]}
 
-// Chain without TUI (enables async)
-{ chain: [...], clarify: false, async: true }
+// Chain in the background, suitable for unblocking the main chat
+{ chain: [...], async: true }
 
-// Chain with behavior overrides
+// Chain with fan-out/fan-in
 { chain: [
-  { agent: "scout", task: "find issues", output: false },  // text-only, no file
-  { agent: "worker", progress: false }  // disable progress tracking
+  { agent: "scout", task: "Gather context", phase: "Context", label: "Map code", as: "context" },
+  { parallel: [
+    { agent: "worker", task: "Implement feature A from {outputs.context}", label: "Feature A", as: "featureA" },
+    { agent: "worker", task: "Implement feature B from {outputs.context}", label: "Feature B", as: "featureB" }
+  ], concurrency: 2, failFast: true },
+  { agent: "reviewer", task: "Review {outputs.featureA} and {outputs.featureB}" }
 ]}
 
-// Chain with parallel step (fan-out/fan-in)
+// Dynamic fanout from structured output
 { chain: [
-  { agent: "scout", task: "Gather context for the codebase" },
-  { parallel: [
-    { agent: "worker", task: "Implement auth based on {previous}" },
-    { agent: "worker", task: "Implement API based on {previous}" }
-  ]},
-  { agent: "reviewer", task: "Review all changes from {previous}" }
-]}
+  {
+    agent: "scout",
+    task: "Return review targets as structured_output: { items: [{ path, reason }] }",
+    as: "targets",
+    outputSchema: { type: "object" }
+  },
+  {
+    expand: { from: { output: "targets", path: "/items" }, item: "target", key: "/path", maxItems: 12 },
+    parallel: { agent: "reviewer", task: "Review {target.path}. Reason: {target.reason}", outputSchema: { type: "object" } },
+    collect: { as: "reviews" },
+    concurrency: 4
+  },
+  { agent: "worker", task: "Synthesize fixes from {outputs.reviews}" }
+] }
 
-// Parallel step with options
+// Strict structured output for reliable handoff data
 { chain: [
-  { agent: "scout", task: "Find all modules" },
-  { parallel: [
-    { agent: "worker", task: "Refactor module A" },
-    { agent: "worker", task: "Refactor module B" },
-    { agent: "worker", task: "Refactor module C" }
-  ], concurrency: 2, failFast: true }  // limit concurrency, stop on first failure
-]}
+  {
+    agent: "scout",
+    task: "Return the key files and risks for {task}",
+    as: "scan",
+    outputSchema: {
+      type: "object",
+      required: ["files", "risks"],
+      properties: {
+        files: { type: "array", items: { type: "string" } },
+        risks: { type: "array", items: { type: "string" } }
+      }
+    }
+  },
+  { agent: "planner", task: "Plan from this scan: {outputs.scan}" }
+] }
 
-// Async chain with parallel step (runs in background)
-{ chain: [
-  { agent: "scout", task: "Gather context" },
-  { parallel: [
-    { agent: "worker", task: "Implement feature A based on {previous}" },
-    { agent: "worker", task: "Implement feature B based on {previous}" }
-  ]},
-  { agent: "reviewer", task: "Review all changes from {previous}" }
-], clarify: false, async: true }
+// Worktree isolation
+{ tasks: [
+  { agent: "worker", task: "Implement auth" },
+  { agent: "worker", task: "Implement API" }
+], worktree: true }
 ```
 
-**subagent_status tool:**
-```typescript
-{ id: "a53ebe46" }
-{ dir: "<tmpdir>/pi-async-subagent-runs/a53ebe46-..." }
-```
+### Management actions
 
-## Management Actions
+Agent definitions are not loaded into context by default. Management actions let the LLM discover, inspect, create, update, and delete agents and chains at runtime.
 
-Agent definitions are not loaded into LLM context by default. Management actions let the LLM discover, inspect, create, and modify agent and chain definitions at runtime through the `subagent` tool — no manual file editing or restart required. Newly created agents are immediately usable in the same session. Set `action` and omit execution payloads (`task`, `chain`, `tasks`).
-
-```typescript
-// Discover all agents and chains (management defaults to both scopes)
+```ts
 { action: "list" }
 { action: "list", agentScope: "project" }
-
-// Inspect one agent or chain (searches both scopes)
 { action: "get", agent: "scout" }
+{ action: "get", agent: "code-analysis.scout" }
 { action: "get", chainName: "review-pipeline" }
 
-// Create agent
 { action: "create", config: {
   name: "Code Scout",
+  package: "code-analysis",
   description: "Scans codebases for patterns and issues",
   scope: "user",
   systemPrompt: "You are a code scout...",
+  systemPromptMode: "replace",
+  inheritProjectContext: false,
+  inheritSkills: false,
   model: "anthropic/claude-sonnet-4",
+  fallbackModels: ["openai/gpt-5-mini", "anthropic/claude-haiku-4-5"],
   tools: "read, bash, mcp:github/search_repositories",
-  extensions: "", // empty = no extensions
+  extensions: "",
   skills: "parallel-scout",
   thinking: "high",
   output: "context.md",
@@ -483,7 +764,6 @@ Agent definitions are not loaded into LLM context by default. Management actions
   progress: true
 }}
 
-// Create chain (presence of steps creates .chain.md)
 { action: "create", config: {
   name: "review-pipeline",
   description: "Scout then review",
@@ -494,282 +774,382 @@ Agent definitions are not loaded into LLM context by default. Management actions
   ]
 }}
 
-// Update agent fields (merge semantics)
-{ action: "update", agent: "scout", config: { model: "openai/gpt-4o" } }
-{ action: "update", agent: "scout", config: { output: false, skills: "" } } // clear optional fields
-{ action: "update", chainName: "review-pipeline", config: {
-  steps: [
-    { agent: "scout", task: "Scan {task}", output: "context.md" },
-    { agent: "reviewer", task: "Improved review of {previous}", reads: ["context.md"] }
-  ]
-}}
-
-// Delete definitions
+{ action: "update", agent: "code-analysis.scout", config: { model: "openai/gpt-4o" } }
+{ action: "update", chainName: "review-pipeline", config: { steps: [...] } }
 { action: "delete", agent: "scout" }
 { action: "delete", chainName: "review-pipeline" }
 ```
 
-Notes:
-- `create` uses `config.scope` (`"user"` or `"project"`), not `agentScope`.
-- `update`/`delete` use `agentScope` only for scope disambiguation when the same name exists in both scopes.
-- Agent config mapping: `reads -> defaultReads`, `progress -> defaultProgress`, `extensions` controls extension sandboxing, and `tools` supports `mcp:` entries that map to direct MCP tools.
-- To clear any optional field, set it to `false` or `""` (e.g., `{ model: false }` or `{ skills: "" }`). Both work for all string-typed fields.
+`create` uses `config.scope`, not `agentScope`. `config.name` is the local frontmatter name; optional `config.package` registers the runtime name as `{package}.{name}` and is saved as separate `name` and `package` frontmatter. `update` and `delete` use the runtime name and `agentScope` only when the same runtime name exists in multiple scopes. To clear optional string fields, including `package`, set them to `false` or `""`.
 
-## Parameters
+### Parameter reference
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `agent` | string | - | Agent name (single mode) or target for management get/update/delete |
-| `task` | string | - | Task string (single mode) |
-| `action` | string | - | Management action: `list`, `get`, `create`, `update`, `delete` |
-| `chainName` | string | - | Chain name for management get/update/delete |
-| `config` | object | - | Agent or chain config for management create/update |
-| `output` | `string \| false` | agent default | Override output file for single agent (absolute path as-is, relative path resolved against cwd) |
-| `skill` | `string \| string[] \| false` | agent default | Override skills (comma-separated string, array, or false to disable) |
-| `model` | string | agent default | Override model for single agent |
-| `tasks` | `{agent, task, cwd?, skill?}[]` | - | Parallel tasks (sync only) |
-| `chain` | ChainItem[] | - | Sequential steps with behavior overrides (see below) |
-| `chainDir` | string | `<tmpdir>/pi-chain-runs/` | Persistent directory for chain artifacts (default auto-cleaned after 24h) |
-| `clarify` | boolean | true (chains) | Show TUI to preview/edit chain; implies sync mode |
-| `agentScope` | `"user" \| "project" \| "both"` | `both` | Agent discovery scope (project wins on name collisions) |
-| `async` | boolean | false | Background execution (requires `clarify: false` for chains) |
-| `cwd` | string | - | Override working directory |
-| `maxOutput` | `{bytes?, lines?}` | 200KB, 5000 lines | Truncation limits for final output |
-| `artifacts` | boolean | true | Write debug artifacts |
-| `includeProgress` | boolean | false | Include full progress in result |
-| `share` | boolean | false | Upload session to GitHub Gist (see [Session Sharing](#session-sharing)) |
-| `sessionDir` | string | - | Override session log directory (takes precedence over `defaultSessionDir` and parent-session-derived path) |
+| `agent` | string | - | Agent name for single mode, or target for management actions. |
+| `task` | string | - | Task string for single mode. |
+| `action` | string | - | `list`, `get`, `create`, `update`, `delete`, `status`, `interrupt`, `resume`, or `doctor`. |
+| `chainName` | string | - | Chain name for management actions. |
+| `config` | object/string | - | Agent or chain config for create/update. |
+| `output` | `string \| false` | agent default | Override single-agent output file. |
+| `outputMode` | `"inline" \| "file-only"` | `inline` | Return saved output inline or as a concise saved-file reference. `file-only` requires an `output` path. |
+| `skill` | `string \| string[] \| false` | agent default | Override skills or disable all. |
+| `model` | string | agent default | Override model. |
+| `tasks` | array | - | Top-level parallel tasks. Supports `agent`, `task`, `cwd`, `count`, `output`, `outputMode`, `reads`, `progress`, `skill`, `model`, and `acceptance`. |
+| `concurrency` | number | config or `4` | Top-level parallel concurrency. |
+| `timeoutMs` / `maxRuntimeMs` | number | - | Foreground wall-clock timeout for single, parallel, and chain runs. Timed-out children return `timedOut: true`; async/background runs reject it. |
+| `worktree` | boolean | false | Create isolated git worktrees for parallel tasks. |
+| `chain` | array | - | Sequential, static parallel, and dynamic fanout chain steps. Sequential steps and parallel child tasks support `phase`, `label`, `as`, `outputSchema`, and `acceptance` in addition to the usual execution fields. Dynamic fanout uses `expand`, one child `parallel` template, and `collect`; group-level acceptance is not supported because there is no child session to finalize. |
+| `context` | `fresh \| fork` | agent default or `fresh` | `fork` creates real branched sessions from the parent leaf. Packaged `planner`, `worker`, and `oracle` default to `fork`. |
+| `chainDir` | string | temp chain dir | Persistent directory for chain artifacts. |
+| `clarify` | boolean | true for chains | Show TUI preview/edit flow. |
+| `agentScope` | `user \| project \| both` | `both` | Agent discovery scope. Project wins on collisions. |
+| `async` | boolean | false | Background execution. For chains, `clarify: true` explicitly keeps the run foreground for the clarify UI. |
+| `cwd` | string | runtime cwd | Override working directory. |
+| `maxOutput` | object | 200KB, 5000 lines | Final output truncation limits. |
+| `artifacts` | boolean | true | Write debug artifacts. |
+| `includeProgress` | boolean | false | Include full progress in result. |
+| `share` | boolean | false | Upload session export to GitHub Gist. |
+| `sessionDir` | string | derived | Override session log directory. |
+| `acceptance` | object | omitted | Explicit acceptance contract. When present, the child gets a structured contract, then the runtime continues the same session for a bounded self-review/repair loop before evaluating acceptance. |
 
-**ChainItem** can be either a sequential step or a parallel step:
+`context: "fork"` fails fast when the parent session is not persisted, the current leaf is missing, or the branched child session cannot be created. It never silently downgrades to `fresh`. In multi-agent runs, if any requested agent has `defaultContext: fork` and the launch omits `context`, the whole invocation uses forked context; pass `context: "fresh"` when you intentionally want a fresh run.
 
-*Sequential step fields:*
+Use `outputMode: "file-only"` when a saved output may be large and the parent only needs a pointer. The returned text is a compact reference like `Output saved to: /abs/report.md (48.2 KB, 2847 lines). Read this file if needed.` Failed runs and save errors still return normal inline output for debugging. In chains, later `{previous}` steps receive the same compact reference when the prior step used file-only mode.
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `agent` | string | required | Agent name |
-| `task` | string | `{task}` or `{previous}` | Task template (required for first step) |
-| `cwd` | string | - | Override working directory |
-| `output` | `string \| false` | agent default | Override output filename or disable |
-| `reads` | `string[] \| false` | agent default | Override files to read from chain dir |
-| `progress` | boolean | agent default | Override progress.md tracking |
-| `skill` | `string \| string[] \| false` | agent default | Override skills or disable all |
-| `model` | string | agent default | Override model for this step |
+Sequential and parallel chain tasks accept `agent`, `task`, `phase`, `label`, `as`, `outputSchema`, `cwd`, `output`, `outputMode`, `reads`, `progress`, `skill`, and `model`. Parallel tasks also accept `count`. Parallel step groups accept `parallel`, `concurrency`, `failFast`, and `worktree`. If `outputSchema` is present, the child must call `structured_output` with schema-valid JSON; prose-only completion or invalid JSON fails the step. Validated structured values are preserved on the step result, and `as` also exposes a compact text representation through `{outputs.name}`.
 
-*Parallel step fields:*
+Status and control actions:
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `parallel` | ParallelTask[] | required | Array of tasks to run concurrently |
-| `concurrency` | number | 4 | Max concurrent tasks |
-| `failFast` | boolean | false | Stop remaining tasks on first failure |
-
-*ParallelTask fields:* (same as sequential step)
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `agent` | string | required | Agent name |
-| `task` | string | `{previous}` | Task template |
-| `cwd` | string | - | Override working directory |
-| `output` | `string \| false` | agent default | Override output (namespaced to parallel-N/M-agent/) |
-| `reads` | `string[] \| false` | agent default | Override files to read |
-| `progress` | boolean | agent default | Override progress tracking |
-| `skill` | `string \| string[] \| false` | agent default | Override skills or disable all |
-| `model` | string | agent default | Override model for this task |
-
-Status tool:
-
-| Tool | Description |
-|------|-------------|
-| `subagent_status` | Inspect async run status by id or dir |
-
-## Chain Variables
-
-Templates support three variables:
-
-| Variable | Description |
-|----------|-------------|
-| `{task}` | Original task from first step (use in subsequent steps) |
-| `{previous}` | Output from prior step (or aggregated outputs from parallel step) |
-| `{chain_dir}` | Path to chain artifacts directory |
-
-**Parallel output aggregation:** When a parallel step completes, all outputs are concatenated with clear separators:
-
-```
-=== Parallel Task 1 (worker) ===
-[output from first task]
-
-=== Parallel Task 2 (worker) ===
-[output from second task]
+```ts
+subagent({ action: "status" })
+subagent({ action: "status", id: "<run-id>" })
+subagent({ action: "status", id: "<nested-run-id>" })
+subagent({ action: "interrupt", id: "<run-id>" })
+subagent({ action: "interrupt", id: "<nested-run-id>" })
+subagent({ action: "resume", id: "<run-id>", message: "follow-up question" })
+subagent({ action: "resume", id: "<run-id>", index: 1, message: "follow-up for child 2" })
+subagent({ action: "resume", id: "<nested-run-id>", message: "follow-up for a nested child" })
+subagent({ action: "doctor" })
 ```
 
-This aggregated output becomes `{previous}` for the next step.
+`status` resolves exact foreground ids, top-level async ids, and nested run ids before falling back to prefix matching. Nested status shows the root/parent path, nested children, session/artifact paths when known, and nested control commands. Inside child-safe fanout mode, bare `status` requires an id when no local foreground run is active, so children cannot enumerate unrelated top-level async runs. Bare `interrupt` still targets only the visible top-level run; interrupting a nested run requires its explicit nested id.
 
-## Extension Configuration
+`resume` sends the follow-up directly when an async child is still reachable over intercom. After completion, it revives the child by starting a new async child from the stored child session file. Multi-child async runs and remembered foreground single, parallel, or chain runs can be revived by passing `index` to choose the child. Nested runs can be resumed by nested id when their live route or persisted session metadata is available. Revive starts a new child process from the old session context; it does not restart the same OS process, and it requires the chosen child to have a persisted `.jsonl` session file.
 
-`pi-subagents` reads optional JSON config from `~/.pi/agent/extensions/subagent/config.json`.
+## Worktree isolation
 
-### `defaultSessionDir`
+Parallel agents can clobber each other if they edit the same checkout. `worktree: true` gives each parallel child its own git worktree branched from `HEAD`.
 
-`defaultSessionDir` sets the fallback directory used for session logs. Eg:
+```ts
+{ tasks: [
+  { agent: "worker", task: "Implement auth", count: 2 },
+  { agent: "worker", task: "Implement API" }
+], worktree: true }
 
-```json
-{
-  "defaultSessionDir": "~/.pi/agent/sessions/subagent/"
-}
-```
-
-Session root resolution follows this precedence:
-1. `params.sessionDir` from the `subagent` tool call
-2. `config.defaultSessionDir`
-3. Derived from parent session (stored alongside parent session file)
-
-Sessions are always enabled — every subagent run gets a session directory for tracking.
-
-## Chain Directory
-Each chain run creates `<tmpdir>/pi-chain-runs/{runId}/` containing:
-- `context.md` - Scout/context-builder output
-- `plan.md` - Planner output
-- `progress.md` - Worker/reviewer shared progress
-- `parallel-{stepIndex}/` - Subdirectories for parallel step outputs
-  - `0-{agent}/output.md` - First parallel task output
-  - `1-{agent}/output.md` - Second parallel task output
-- Additional files as written by agents
-
-Directories older than 24 hours are cleaned up on extension startup.
-
-## Artifacts
-
-Location: `{sessionDir}/subagent-artifacts/` or `<tmpdir>/pi-subagent-artifacts/`
-
-Files per task:
-- `{runId}_{agent}_input.md` - Task prompt
-- `{runId}_{agent}_output.md` - Full output (untruncated)
-- `{runId}_{agent}.jsonl` - Event stream (sync only)
-- `{runId}_{agent}_meta.json` - Timing, usage, exit code
-
-## Session Logs
-
-Session files (JSONL) are stored under a per-run session directory. Directory selection follows the same precedence as session root resolution: explicit `sessionDir` > `config.defaultSessionDir` > parent-session-derived path. The session file path is shown in output.
-
-## Session Sharing
-
-When `share: true` is passed, the extension will:
-
-1. Export the full session (all tool calls, file contents, outputs) to an HTML file
-2. Upload it to a GitHub Gist using your `gh` CLI credentials
-3. Return a shareable URL (`https://shittycodingagent.ai/session/?<gistId>`)
-
-**This is disabled by default.** Session data may contain sensitive information like source code, file paths, environment variables, or credentials that appear in tool outputs.
-
-To enable sharing for a specific run:
-```typescript
-{ agent: "scout", task: "...", share: true }
+{ chain: [
+  { agent: "scout", task: "Gather context" },
+  { parallel: [
+    { agent: "worker", task: "Implement feature A from {previous}" },
+    { agent: "worker", task: "Implement feature B from {previous}" }
+  ], worktree: true },
+  { agent: "reviewer", task: "Review all changes from {previous}" }
+]}
 ```
 
 Requirements:
-- GitHub CLI (`gh`) must be installed and authenticated (`gh auth login`)
-- Gists are created as "secret" (unlisted but accessible to anyone with the URL)
 
-## Live progress (sync mode)
+- run inside a git repo
+- working tree must be clean
+- `node_modules/` is symlinked into each worktree when present
+- task-level `cwd` overrides must be omitted or match the shared cwd
+- configured `worktreeSetupHook` must return valid JSON before timeout
 
-During sync execution, the collapsed view shows real-time progress for single, chain, and parallel modes.
+After a worktree parallel step completes, per-agent diff stats are appended to the output and full patch files are written to artifacts. Worktrees and temp branches are cleaned up in `finally` blocks.
 
-**Chains:**
-- Header: `... chain 1/2 | 8 tools, 1.4k tok, 38s`
-- Chain visualization with status: `✓scout → ●planner` (✓=done, ●=running, ○=pending, ✗=failed)
-- Current tool: `> read: packages/tui/src/...`
-- Recent output lines (last 2-3 lines)
+## Configuration
 
-**Parallel:**
-- Header: `... parallel 2/4 | 12 tools, 2.1k tok, 15s`
-- Per-task step cards showing status icon, agent name, model, tool count, and duration
-- Current tool and recent output for each running task
+`pi-subagents` reads optional JSON config from `~/.pi/agent/extensions/subagent/config.json`.
 
-Press **Ctrl+O** to expand the full streaming view with complete output per step.
+### `asyncByDefault`
 
-> **Note:** Chain visualization (the `✓scout → ●planner` line) is only shown for sequential chains. Chains with parallel steps show per-step cards instead.
-
-## Nested subagent recursion guard
-
-Subagents can themselves call the `subagent` tool, which risks unbounded recursive spawning (slow, expensive, hard to observe). A depth guard prevents this.
-
-By default nesting is limited to **2 levels**: `main session → subagent → sub-subagent`. Any deeper `subagent` calls are blocked and return an error with guidance to the calling agent.
-
-Override the limit with `PI_SUBAGENT_MAX_DEPTH` **set before starting `pi`**:
-
-```bash
-export PI_SUBAGENT_MAX_DEPTH=3   # allow one more level (use with caution)
-export PI_SUBAGENT_MAX_DEPTH=1   # only allow direct subagents, no nesting
-export PI_SUBAGENT_MAX_DEPTH=0   # disable the subagent tool entirely
+```json
+{ "asyncByDefault": true }
 ```
 
-`PI_SUBAGENT_DEPTH` is an internal variable propagated automatically to child processes -- don't set it manually.
+Makes top-level calls use background execution when the request does not explicitly set `async`. Callers can still force foreground with `async: false` unless `forceTopLevelAsync` is enabled.
 
-## Async observability
+### `forceTopLevelAsync`
 
-Async runs write a dedicated observability folder:
-
+```json
+{ "forceTopLevelAsync": true }
 ```
-<tmpdir>/pi-async-subagent-runs/<id>/
+
+Forces depth-0 single, parallel, and chain runs into background mode and bypasses clarify UI by forcing `clarify: false`. Nested calls keep their own inherited settings.
+
+### `parallel`
+
+```json
+{
+  "parallel": {
+    "maxTasks": 12,
+    "concurrency": 6
+  }
+}
+```
+
+`maxTasks` defaults to `8`; `concurrency` defaults to `4`. Per-call `concurrency` takes precedence.
+
+### `defaultSessionDir`
+
+```json
+{ "defaultSessionDir": "~/.pi/agent/sessions/subagent/" }
+```
+
+Session directory precedence is: `params.sessionDir`, then `config.defaultSessionDir`, then a directory derived from the parent session. Sessions are always enabled.
+
+### `maxSubagentDepth`
+
+```json
+{ "maxSubagentDepth": 1 }
+```
+
+Controls nested delegation when no inherited `PI_SUBAGENT_MAX_DEPTH` is already in effect. Per-agent `maxSubagentDepth` can tighten the limit for that agent’s child runs, but cannot relax an inherited stricter limit. This applies even to children that explicitly declare `tools: subagent`; at the cap, execution fanout is blocked instead of silently hiding nested work.
+
+### Agent resource limits
+
+Set `maxExecutionTimeMs` and `maxTokens` in agent frontmatter or through `subagent({ action: "create" | "update", config })` to bound a specific agent across foreground and async runs.
+
+```yaml
+maxExecutionTimeMs: 600000
+maxTokens: 50000
+```
+
+When a limit is reached, the child receives a soft interrupt, the run fails with a clear `Resource limit exceeded...` error, and the result includes `resourceLimitExceeded` with the limit kind, configured limit, and observed token count when available. Resource-limit failures do not trigger fallback model retries. `maxTokens` is best-effort because providers report usage after message events; a child may exceed the exact limit before the runtime can stop it.
+
+Spawn-count and per-agent child-concurrency quotas are not part of this release; use `maxSubagentDepth` and parallel `concurrency` for those boundaries today.
+
+### `intercomBridge`
+
+```json
+{
+  "intercomBridge": {
+    "mode": "always",
+    "instructionFile": "./intercom-bridge.md"
+  }
+}
+```
+
+Controls whether subagents receive runtime intercom coordination instructions and whether `intercom` and `contact_supervisor` are auto-added to their tool allowlist when needed.
+
+Fields:
+
+- `mode`: default `always`; use `fork-only` to inject only for forked runs, or `off` to disable the bridge.
+- `instructionFile`: optional Markdown template replacing the default bridge instructions. `{orchestratorTarget}` is interpolated. Relative paths resolve from `~/.pi/agent/extensions/subagent/`.
+
+Bridge activation also requires `pi-intercom` to be installed and enabled through `pi install npm:pi-intercom` or a legacy local extension checkout, a targetable current session name or fallback alias, and `pi-intercom` in any explicit agent `extensions` allowlist.
+
+The default injected guidance tells children to use `contact_supervisor` with `reason: "need_decision"` when blocked or needing a decision, `reason: "progress_update"` only for meaningful blocked/progress updates, generic `intercom` as fallback plumbing, and avoid routine completion handoffs.
+
+### `worktreeSetupHook`
+
+```json
+{
+  "worktreeSetupHook": "./scripts/setup-worktree.mjs",
+  "worktreeSetupHookTimeoutMs": 45000
+}
+```
+
+The hook runs once per created worktree. Paths must be absolute, `~/...`, or repo-relative; bare command names are rejected.
+
+stdin is a JSON object with `repoRoot`, `worktreePath`, `agentCwd`, `branch`, `index`, `runId`, and `baseCommit`. stdout must be one JSON object, for example:
+
+```json
+{ "syntheticPaths": [".venv", ".env.local"] }
+```
+
+`syntheticPaths` must be relative to the worktree root. They are removed before diff capture so helper files do not pollute patches. Tracked files are never excluded; marking a tracked path as synthetic fails setup. Default timeout is `30000` ms.
+
+## Files, logs, and observability
+
+Each chain run creates a user-scoped temp directory like:
+
+```text
+<tmpdir>/pi-subagents-<scope>/chain-runs/{runId}/
+```
+
+It may contain files such as `context.md`, `plan.md`, `progress.md`, and `parallel-{stepIndex}/.../output.md`. Directories older than 24 hours are cleaned up on extension startup.
+
+Debug artifacts live under `{sessionDir}/subagent-artifacts/` or a user-scoped temp artifact directory. Per task you may see:
+
+- `{runId}_{agent}_input.md`
+- `{runId}_{agent}_output.md`
+- `{runId}_{agent}.jsonl`
+- `{runId}_{agent}_meta.json`
+
+Metadata records timing, usage, exit code, final model, attempted models, fallback attempt outcomes, and any resource-limit termination reason.
+
+Session files are stored under a per-run session directory. With `context: "fork"`, each child starts with `--session <branched-session-file>` produced from the parent’s current leaf. That is a real session fork, not an injected summary.
+
+Async completions notify only the originating session. The result watcher emits `subagent:async-complete`, and the extension consumes that event to render completion notifications.
+
+Async runs write:
+
+```text
+<tmpdir>/pi-subagents-<scope>/async-subagent-runs/<id>/
   status.json
   events.jsonl
+  output-<n>.log
   subagent-log-<id>.md
 ```
 
-`status.json` is the source of truth for async progress and powers the TUI widget. If you already use
-`/status <id>` you can keep doing that; otherwise use:
+`status.json` powers the widget and `subagent({ action: "status" })` output. `events.jsonl` contains wrapper events plus child Pi JSON events annotated with run and step metadata. Nested fanout status is stored as compact sidecar event/registry metadata and merged into parent status views and result/intercom payloads; full recursive status snapshots are not embedded in parent result files. `output-<n>.log` is a live human-readable tail. Fallback information is persisted so background runs are debuggable after completion.
 
-```typescript
-subagent_status({ id: "<id>" })
-subagent_status({ dir: "<tmpdir>/pi-async-subagent-runs/<id>" })
+## Acceptance Gates
+
+`acceptance` is an explicit contract. Omit it for lightweight runs. Set it on single runs, top-level parallel task items, sequential chain steps, static parallel task items, and dynamic fanout child templates when the child must prove the work meets concrete criteria. Do not set it on static parallel groups or dynamic fanout aggregate groups; those groups do not own a same-session child turn.
+
+If you are coming from Codex Goals, `acceptance` is the subagent equivalent for one delegated run. When a user says `/goal`, “goal”, “active goal”, “continue until evidence says done”, or “verify against a goal”, translate that into an acceptance contract: `criteria` are the target, `evidence` and `verify` are proof, `stopRules` are constraints, and `maxFinalizationTurns` is the bounded loop budget.
+
+```ts
+{
+  agent: "worker",
+  task: "Implement the fix",
+  acceptance: {
+    criteria: ["Patch the bug without widening scope"],
+    evidence: ["changed-files", "tests-added", "commands-run", "residual-risks", "no-staged-files"],
+    verify: [{ id: "focused", command: "npm test", timeoutMs: 120000 }],
+    maxFinalizationTurns: 3
+  }
+}
 ```
+
+When `acceptance` is present, the initial child prompt includes a standardized acceptance section and asks for a fenced `acceptance-report` JSON block. After the child’s initial completion, the runtime continues the same persisted child session with an acceptance finalization prompt. The child can repair omissions in that same session, then must return the final `acceptance-report`. Missing or malformed finalization reports reject the run when the loop limit is reached.
+
+Public acceptance config is evidence-driven. There is no public `level` field and no `acceptance: "checked"` shorthand. Runtime provenance is derived from what actually happened:
+
+- `attested`: the child returned a structured acceptance report.
+- `checked`: runtime structural checks passed, such as required criteria, required evidence, and no staged files.
+- `verified`: configured runtime verification commands passed. Child-reported command success does not count.
+- `reviewed`: an independent reviewer result is present.
+- `rejected`: attestation, structural checks, verification, review, or finalization failed.
+
+Self-review finalization never counts as `reviewed`, and it never counts as `verified` unless configured runtime verification commands actually pass. The visible child output remains the initial answer; finalization reports and residual risks are stored in the acceptance ledger and async/status details.
+
+When delegating implementation from a plan or spec, keep the task focused on what to implement and put the definition of done in `acceptance` so the runtime can finalize and evaluate it:
+
+```ts
+subagent({
+  agent: "worker",
+  async: true,
+  task: "Implement the plan at /Users/me/docs/mcp-alignment-plan.md. Use scout artifacts in ./handoff/ as context. Do not commit the scout artifacts.",
+  acceptance: {
+    criteria: [
+      "Implementation follows /Users/me/docs/mcp-alignment-plan.md",
+      "Plan acceptance checks are addressed",
+      "Scout handoff artifacts are not committed",
+      "Focused validation for changed behavior passes",
+      "Residual risks or skipped checks are reported"
+    ],
+    evidence: ["changed-files", "commands-run", "validation-output", "residual-risks"],
+    verify: [{ id: "focused", command: "npm test -- --runInBand" }],
+    stopRules: [
+      "Do not edit unrelated files",
+      "Stop and report if the plan requires an unapproved product decision"
+    ],
+    maxFinalizationTurns: 3
+  }
+})
+```
+
+## Live progress
+
+Foreground runs show compact live progress for single, chain, and parallel modes: current tool, recent output, token counts, duration, activity freshness, current-tool duration, and chain graph metadata when available.
+
+Press `Ctrl+O` to expand the full streaming view with complete output per step.
+
+Sequential chains show a flow line like `done scout → running planner`. Chains with parallel steps show per-step cards instead. Chain status uses `label` and `phase` metadata when present, while falling back to agent names for older chains.
+
+## Session sharing
+
+Pass `share: true` to export a full session to HTML, upload it to a secret GitHub Gist through your `gh` credentials, and return a `https://shittycodingagent.ai/session/?<gistId>` URL.
+
+```ts
+{ agent: "scout", task: "...", share: true }
+```
+
+This is disabled by default. Session data may contain source code, paths, environment variables, credentials, or other sensitive output. You need `gh` installed and authenticated.
+
+## Recursion guard
+
+Subagents can call `subagent` only when their resolved builtin tools explicitly include `subagent`. That is meant for delegated fanout agents, not ordinary worker/reviewer children. A depth guard prevents unbounded nesting.
+
+By default, nesting is limited to two levels: main session → subagent → sub-subagent. Deeper calls are blocked with guidance to complete the current task directly. Nested runs appear in the parent status widget and `status` output as a tree, and `status`, `interrupt`, and `resume` can target a nested run by its id.
+
+Configure the limit with:
+
+1. `PI_SUBAGENT_MAX_DEPTH` before starting Pi
+2. `config.maxSubagentDepth`
+3. `maxSubagentDepth` in agent frontmatter, which can only tighten the inherited limit
+
+```bash
+export PI_SUBAGENT_MAX_DEPTH=3
+export PI_SUBAGENT_MAX_DEPTH=1
+export PI_SUBAGENT_MAX_DEPTH=0
+```
+
+`PI_SUBAGENT_DEPTH` is internal and propagated automatically. Do not set it manually.
 
 ## Events
 
 Async events:
-- `subagent:started`
-- `subagent:complete`
 
-`notify.ts` consumes `subagent:complete` as the canonical completion channel.
+- `subagent:async-started`
+- `subagent:async-complete`
 
-## Files
+Intercom delivery events:
 
+- `subagent:control-intercom`
+- `subagent:result-intercom`
+
+The result watcher emits `subagent:async-complete`; `src/extension/index.ts` registers the notification handler that consumes it. Control/attention events are surfaced as visible parent notices and persisted for async runs. With `pi-intercom`, needs-attention notices and grouped parent-side subagent result deliveries can reach the orchestrator over intercom.
+
+## Prompt-template integration
+
+`pi-subagents` works standalone through natural language, the `subagent` tool, slash commands, and the packaged prompt shortcuts listed near the top of this README. If you use [pi-prompt-template-model](https://github.com/nicobailon/pi-prompt-template-model), you can also wrap subagent delegation in your own reusable prompt templates.
+
+Example:
+
+```md
+---
+description: Take a screenshot
+model: claude-sonnet-4-20250514
+subagent: browser-screenshoter
+cwd: /tmp/screenshots
+---
+Use url in the prompt to take screenshot: $@
 ```
-├── index.ts                      # Main extension, tool registration, overlay dispatch
-├── agents.ts                     # Agent + chain discovery, frontmatter parsing
-├── skills.ts                     # Skill resolution, caching, and discovery
-├── settings.ts                   # Chain behavior resolution, templates, chain dir
-├── chain-clarify.ts              # TUI for chain/single/parallel clarification
-├── chain-execution.ts            # Chain orchestration (sequential + parallel)
-├── chain-serializer.ts           # Parse/serialize .chain.md files
-├── async-execution.ts            # Async/background execution support
-├── execution.ts                  # Core runSync, applyThinkingSuffix
-├── render.ts                     # TUI rendering (widget, tool result display)
-├── artifacts.ts                  # Artifact management
-├── formatters.ts                 # Output formatting utilities
-├── schemas.ts                    # TypeBox parameter schemas
-├── utils.ts                      # Shared utility functions (mapConcurrent, readStatus, etc.)
-├── types.ts                      # Shared types and constants
-├── subagent-runner.ts            # Async runner (detached process)
-├── parallel-utils.ts             # Parallel execution utilities for async runner
-├── pi-spawn.ts                   # Cross-platform pi CLI spawning
-├── single-output.ts              # Solo agent output file handling
-├── notify.ts                     # Async completion notifications
-├── completion-dedupe.ts          # Completion deduplication for notifications
-├── file-coalescer.ts             # Debounced file write coalescing
-├── jsonl-writer.ts               # JSONL event stream writer
-├── agent-manager.ts              # Overlay orchestrator, screen routing, CRUD
-├── agent-manager-list.ts         # List screen (search, multi-select, progressive footer)
-├── agent-manager-detail.ts       # Detail screen (resolved prompt, runs, fields)
-├── agent-manager-edit.ts         # Edit screen (pickers, prompt editor)
-├── agent-manager-parallel.ts     # Parallel builder screen (slot management, agent picker)
-├── agent-manager-chain-detail.ts # Chain detail screen (flow visualization)
-├── agent-management.ts           # Management action handlers (list, get, create, update, delete)
-├── agent-serializer.ts           # Serialize agents to markdown frontmatter
-├── agent-scope.ts                # Agent scope resolution utilities
-├── agent-selection.ts            # Agent selection state management
-├── agent-templates.ts            # Agent/chain creation templates
-├── render-helpers.ts             # Shared pad/row/header/footer helpers
-├── run-history.ts                # Per-agent run recording (JSONL)
-└── text-editor.ts                # Shared text editor (word nav, paste)
-```
+
+Then `/take-screenshot https://example.com` switches to Sonnet, delegates to `browser-screenshoter` with `/tmp/screenshots` as cwd, and restores your model when done. Runtime overrides like `--cwd=<path>` and `--subagent=<name>` work too.
+
+For more reusable workflows on top of subagents, including `/chain-prompts` and compare-style prompts such as `/best-of-n`, install `pi-prompt-template-model` separately and copy the examples you want into `~/.pi/agent/prompts/`.
+
+## Runtime files
+
+The main runtime files are:
+
+| File | Purpose |
+|------|---------|
+| `src/extension/index.ts` | Extension registration, tool registration, message/render wiring. |
+| `src/agents/agents.ts` | Agent and chain discovery, frontmatter parsing. |
+| `src/runs/foreground/subagent-executor.ts` | Main execution routing for single, parallel, chain, management, status, interrupt, and doctor actions. |
+| `src/runs/foreground/execution.ts` | Core foreground `runSync` handling. |
+| `src/runs/background/subagent-runner.ts` | Detached async runner. |
+| `src/runs/background/async-execution.ts` | Background launch support. |
+| `src/runs/background/async-status.ts` | Status discovery and formatting for async runs. |
+| `src/runs/foreground/chain-execution.ts` / `src/agents/chain-serializer.ts` | Chain orchestration and `.chain.md` parsing. |
+| `src/shared/settings.ts` | Chain behavior, instructions, and config helpers. |
+| `src/runs/shared/worktree.ts` | Git worktree isolation. |
+| `src/intercom/intercom-bridge.ts` | Runtime intercom bridge instructions and diagnostics. |
+| `src/extension/schemas.ts` / `src/shared/types.ts` | Tool schemas, shared types, and event constants. |
+| `test/unit/` / `test/integration/` | Unit and loader-based integration tests. |
