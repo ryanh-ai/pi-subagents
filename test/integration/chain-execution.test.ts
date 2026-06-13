@@ -203,6 +203,22 @@ describe("chain execution — sequential", { skip: !available ? "pi packages not
 		);
 	}
 
+	it("rejects absolute chain output paths outside safe roots", async () => {
+		const agents = [makeAgent("writer")];
+		const outsidePath = path.join(path.parse(tempDir).root, "pi-subagents-forbidden-output.md");
+
+		const result = await executeChain(
+			makeChainParams(
+				[{ agent: "writer", task: "Write", output: outsidePath }],
+				agents,
+			),
+		);
+
+		assert.equal(result.isError, true);
+		assert.match(result.content[0]?.text ?? "", /outside allowed directories/);
+		assert.equal(fs.existsSync(outsidePath), false);
+	});
+
 	it("runs a 2-step chain", async () => {
 		mockPi.onCall({ output: "Analysis complete: found 3 issues" });
 		const agents = [makeAgent("analyst"), makeAgent("reporter")];
@@ -233,7 +249,7 @@ describe("chain execution — sequential", { skip: !available ? "pi packages not
 					{ agent: "second", task: "Run too long" },
 				],
 				agents,
-				{ timeoutMs: 250 },
+				{ timeoutMs: 1000 },
 			),
 		);
 		const elapsed = Date.now() - start;

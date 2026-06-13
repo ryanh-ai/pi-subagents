@@ -18,17 +18,68 @@ export function normalizeSingleOutputOverride(
 	return undefined;
 }
 
+/**
+ * Check whether a resolved absolute path is contained within at least one of
+ * the provided root directories. Prevents callers from writing output files to
+ * arbitrary filesystem locations (for example ~/.ssh or /etc) when an
+ * attacker-controlled absolute path is supplied as the `output` parameter.
+ */
+function containsPath(root: string, candidate: string): boolean {
+	const relative = path.relative(root, candidate);
+	return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function realpathIfExists(candidate: string): string | undefined {
+	try {
+		return fs.realpathSync(candidate);
+	} catch {
+		return undefined;
+	}
+}
+
+function canonicalizeOutputCandidate(resolvedAbsPath: string): string | undefined {
+	const resolved = path.resolve(resolvedAbsPath);
+	const existingTarget = realpathIfExists(resolved);
+	if (existingTarget) return existingTarget;
+
+	let existingParent = path.dirname(resolved);
+	while (!fs.existsSync(existingParent)) {
+		const next = path.dirname(existingParent);
+		if (next === existingParent) return undefined;
+		existingParent = next;
+	}
+	const realParent = realpathIfExists(existingParent);
+	if (!realParent) return undefined;
+	return path.resolve(realParent, path.relative(existingParent, resolved));
+}
+
+export function isOutputPathSafe(resolvedAbsPath: string, allowedRoots: string[]): boolean {
+	const candidate = canonicalizeOutputCandidate(resolvedAbsPath);
+	if (!candidate) return false;
+	return allowedRoots.some((root) => {
+		const normalizedRoot = realpathIfExists(path.resolve(root)) ?? path.resolve(root);
+		return containsPath(normalizedRoot, candidate);
+	});
+}
+
 export function resolveSingleOutputPath(
 	output: string | boolean | undefined,
 	runtimeCwd: string,
 	requestedCwd?: string,
+	allowedRoots?: string[],
 ): string | undefined {
 	if (typeof output !== "string" || !output || output === "false" || output === "true") return undefined;
-	if (path.isAbsolute(output)) return output;
 	const baseCwd = requestedCwd
 		? (path.isAbsolute(requestedCwd) ? requestedCwd : path.resolve(runtimeCwd, requestedCwd))
 		: runtimeCwd;
-	return path.resolve(baseCwd, output);
+	const resolved = path.isAbsolute(output) ? path.resolve(output) : path.resolve(baseCwd, output);
+	if (allowedRoots?.length && !isOutputPathSafe(resolved, allowedRoots)) {
+		throw new Error(
+			`Output path "${resolved}" is outside allowed directories. `
+			+ `Allowed roots: ${allowedRoots.map((root) => path.resolve(root)).join(", ")}`,
+		);
+	}
+	return resolved;
 }
 
 export function injectSingleOutputInstruction(task: string, outputPath: string | undefined): string {
@@ -84,14 +135,30 @@ export function captureSingleOutputSnapshot(outputPath: string | undefined): Sin
 	}
 }
 
+function validateAllowedOutputPath(outputPath: string, allowedRoots: string[] | undefined): string | undefined {
+	if (!allowedRoots?.length || isOutputPathSafe(outputPath, allowedRoots)) return undefined;
+	return `Refusing to access output path outside allowed directories: ${path.resolve(outputPath)}. Allowed roots: ${allowedRoots.map((root) => path.resolve(root)).join(", ")}`;
+}
+
 function persistSingleOutput(
 	outputPath: string | undefined,
 	fullOutput: string,
+	allowedRoots?: string[],
 ): { savedPath?: string; error?: string } {
 	if (!outputPath) return {};
+	const initialValidation = validateAllowedOutputPath(outputPath, allowedRoots);
+	if (initialValidation) return { error: initialValidation };
 	try {
 		fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-		fs.writeFileSync(outputPath, fullOutput, "utf-8");
+		const postMkdirValidation = validateAllowedOutputPath(outputPath, allowedRoots);
+		if (postMkdirValidation) return { error: postMkdirValidation };
+		const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW ?? 0);
+		const fd = fs.openSync(outputPath, flags, 0o600);
+		try {
+			fs.writeFileSync(fd, fullOutput, "utf-8");
+		} finally {
+			fs.closeSync(fd);
+		}
 		return { savedPath: outputPath };
 	} catch (err) {
 		return { error: err instanceof Error ? err.message : String(err) };
@@ -102,8 +169,11 @@ export function resolveSingleOutput(
 	outputPath: string | undefined,
 	fallbackOutput: string,
 	beforeRun: SingleOutputSnapshot | undefined,
+	allowedRoots?: string[],
 ): { fullOutput: string; savedPath?: string; saveError?: string } {
 	if (!outputPath) return { fullOutput: fallbackOutput };
+	const validationError = validateAllowedOutputPath(outputPath, allowedRoots);
+	if (validationError) return { fullOutput: fallbackOutput, saveError: validationError };
 
 	let changedSinceStart = false;
 	try {
@@ -123,6 +193,8 @@ export function resolveSingleOutput(
 
 	if (changedSinceStart) {
 		try {
+			const readValidationError = validateAllowedOutputPath(outputPath, allowedRoots);
+			if (readValidationError) return { fullOutput: fallbackOutput, saveError: readValidationError };
 			return { fullOutput: fs.readFileSync(outputPath, "utf-8"), savedPath: outputPath };
 		} catch (error) {
 			return {
@@ -132,7 +204,7 @@ export function resolveSingleOutput(
 		}
 	}
 
-	const save = persistSingleOutput(outputPath, fallbackOutput);
+	const save = persistSingleOutput(outputPath, fallbackOutput, allowedRoots);
 	if (save.savedPath) return { fullOutput: fallbackOutput, savedPath: save.savedPath };
 	return { fullOutput: fallbackOutput, saveError: save.error };
 }

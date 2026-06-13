@@ -10,6 +10,10 @@ import { CHAIN_RUNS_DIR, type AcceptanceInput, type JsonSchemaObject, type Outpu
 const CHAIN_DIR_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
 const INITIAL_PROGRESS_CONTENT = "# Progress\n\n## Status\nIn Progress\n\n## Tasks\n\n## Files Changed\n\n## Notes\n";
 
+export function sanitizeParallelAgentSegment(agentName: string): string {
+	return agentName.replace(/[^a-zA-Z0-9_.-]/g, "_") || "agent";
+}
+
 // =============================================================================
 // Behavior Resolution Types
 // =============================================================================
@@ -374,8 +378,10 @@ export function resolveParallelBehaviors(
 			throw new Error(`Unknown agent: ${task.agent}`);
 		}
 
-		// Build subdirectory path for this parallel task
-		const subdir = path.join(`parallel-${stepIndex}`, `${taskIndex}-${task.agent}`);
+		// Build subdirectory path for this parallel task. Sanitize agent name to
+		// prevent path traversal when this relative subdir is later resolved under
+		// the chain directory.
+		const subdir = path.join(`parallel-${stepIndex}`, `${taskIndex}-${sanitizeParallelAgentSegment(task.agent)}`);
 
 		// Output: task override > agent default (namespaced) > false
 		// Absolute paths pass through unchanged; relative paths get namespaced under subdir
@@ -437,7 +443,7 @@ export function createParallelDirs(
 	agentNames: string[],
 ): void {
 	for (let i = 0; i < taskCount; i++) {
-		const subdir = path.join(chainDir, `parallel-${stepIndex}`, `${i}-${agentNames[i]}`);
+		const subdir = path.join(chainDir, `parallel-${stepIndex}`, `${i}-${sanitizeParallelAgentSegment(agentNames[i] ?? "agent")}`);
 		fs.mkdirSync(subdir, { recursive: true });
 	}
 }

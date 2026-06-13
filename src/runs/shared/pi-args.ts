@@ -11,6 +11,10 @@ const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"];
 const TASK_ARG_LIMIT = 8000;
 const PROMPT_RUNTIME_EXTENSION_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "subagent-prompt-runtime.ts");
 const FANOUT_CHILD_EXTENSION_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "extension", "fanout-child.ts");
+const CLI_TOOL_ALLOWLIST_NAMES = new Set([
+	"read", "bash", "edit", "write", "grep", "find", "ls", "mcp", "todo",
+	"subagent", "subagent_status", "intercom", "contact_supervisor",
+]);
 export const SUBAGENT_CHILD_ENV = "PI_SUBAGENT_CHILD";
 export const SUBAGENT_ORCHESTRATOR_TARGET_ENV = "PI_SUBAGENT_ORCHESTRATOR_TARGET";
 export const SUBAGENT_RUN_ID_ENV = "PI_SUBAGENT_RUN_ID";
@@ -97,21 +101,15 @@ export function buildPiArgs(input: BuildPiArgsInput): BuildPiArgsResult {
 		args.push("--model", modelArg);
 	}
 
-	const declaredBuiltinTools = input.tools?.filter((tool) => !(tool.includes("/") || tool.endsWith(".ts") || tool.endsWith(".js"))) ?? [];
-	const fanoutAuthorized = declaredBuiltinTools.includes("subagent");
+	const declaredToolNames = input.tools?.filter((tool) => !(tool.includes("/") || tool.endsWith(".ts") || tool.endsWith(".js"))) ?? [];
+	const fanoutAuthorized = declaredToolNames.includes("subagent");
 	const toolExtensionPaths: string[] = [];
+	const cliToolAllowlist = declaredToolNames.filter((tool) => CLI_TOOL_ALLOWLIST_NAMES.has(tool));
 	if (input.tools?.length) {
-		const builtinTools = [...declaredBuiltinTools];
 		for (const tool of input.tools) {
-			if (!declaredBuiltinTools.includes(tool) && (tool.includes("/") || tool.endsWith(".ts") || tool.endsWith(".js"))) {
+			if (!declaredToolNames.includes(tool) && (tool.includes("/") || tool.endsWith(".ts") || tool.endsWith(".js"))) {
 				toolExtensionPaths.push(tool);
 			}
-		}
-		if (builtinTools.length > 0) {
-			if (input.mcpDirectTools?.length) {
-				builtinTools.push(...resolveMcpDirectToolNames(input.mcpDirectTools, input.cwd));
-			}
-			args.push("--tools", builtinTools.join(","));
 		}
 	}
 
@@ -127,6 +125,13 @@ export function buildPiArgs(input: BuildPiArgsInput): BuildPiArgsResult {
 		for (const extPath of [...new Set([...runtimeExtensions, ...toolExtensionPaths])]) {
 			args.push("--extension", extPath);
 		}
+	}
+
+	if (cliToolAllowlist.length > 0) {
+		if (input.mcpDirectTools?.length) {
+			cliToolAllowlist.push(...resolveMcpDirectToolNames(input.mcpDirectTools, input.cwd));
+		}
+		args.push("--tools", cliToolAllowlist.join(","));
 	}
 
 	if (!input.inheritSkills) {

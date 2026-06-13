@@ -808,6 +808,7 @@ export interface RunSyncOptions {
 	sessionFile?: string;
 	share?: boolean;
 	outputPath?: string;
+	outputAllowedRoots?: string[];
 	outputMode?: OutputMode;
 	maxSubagentDepth?: number;
 	maxExecutionTimeMs?: number;

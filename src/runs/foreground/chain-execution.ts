@@ -3,6 +3,7 @@
  */
 
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -60,12 +61,20 @@ import {
 	resolveChildMaxSubagentDepth,
 } from "../../shared/types.ts";
 import { resolveModelCandidate } from "../shared/model-fallback.ts";
-import { validateFileOnlyOutputMode } from "../shared/single-output.ts";
+import { resolveSingleOutputPath, validateFileOnlyOutputMode } from "../shared/single-output.ts";
 import { buildWorkflowGraphSnapshot } from "../shared/workflow-graph.ts";
 import { ChainOutputValidationError, outputEntryFromResult, resolveOutputReferences, validateChainOutputBindings } from "../shared/chain-outputs.ts";
 import { createStructuredOutputRuntime } from "../shared/structured-output.ts";
 import { collectDynamicResults, DynamicFanoutError, materializeDynamicParallelStep, validateDynamicCollection, type DynamicCollectedResult } from "../shared/dynamic-fanout.ts";
 import type { ChainOutputMap } from "../../shared/types.ts";
+
+function resolveChainOutputPath(output: string | false | undefined, chainDir: string, ctxCwd: string): string | undefined {
+	return resolveSingleOutputPath(output, chainDir, undefined, [ctxCwd, os.tmpdir()]);
+}
+
+function formatOutputPathError(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
 
 interface ChainExecutionDetailsInput {
 	results: SingleResult[];
@@ -242,9 +251,7 @@ async function runParallelChainTasks(input: ParallelChainRunInput): Promise<Sing
 				? input.worktreeSetup.worktrees[taskIndex]!.agentCwd
 				: resolveChildCwd(input.cwd ?? input.ctx.cwd, task.cwd);
 
-			const outputPath = typeof behavior.output === "string"
-				? (path.isAbsolute(behavior.output) ? behavior.output : path.join(input.chainDir, behavior.output))
-				: undefined;
+			const outputPath = resolveChainOutputPath(behavior.output, input.chainDir, input.ctx.cwd);
 			const interruptController = new AbortController();
 			if (input.foregroundControl) {
 				input.foregroundControl.currentAgent = task.agent;
@@ -278,6 +285,7 @@ async function runParallelChainTasks(input: ParallelChainRunInput): Promise<Sing
 				artifactsDir: input.artifactConfig.enabled ? input.artifactsDir : undefined,
 				artifactConfig: input.artifactConfig,
 				outputPath,
+				outputAllowedRoots: [input.ctx.cwd, os.tmpdir()],
 				outputMode: behavior.outputMode,
 				maxSubagentDepth,
 				maxExecutionTimeMs: taskAgentConfig?.maxExecutionTimeMs,
@@ -626,9 +634,12 @@ export async function executeChain(params: ChainExecutionParams): Promise<ChainE
 					.map((behavior, taskIndex) => suppressProgressForReadOnlyTask(behavior, parallelTemplates[taskIndex] ?? step.parallel[taskIndex]?.task, originalTask));
 				for (let taskIndex = 0; taskIndex < step.parallel.length; taskIndex++) {
 					const behavior = parallelBehaviors[taskIndex]!;
-					const outputPath = typeof behavior.output === "string"
-						? (path.isAbsolute(behavior.output) ? behavior.output : path.join(chainDir, behavior.output))
-						: undefined;
+					let outputPath: string | undefined;
+					try {
+						outputPath = resolveChainOutputPath(behavior.output, chainDir, ctx.cwd);
+					} catch (error) {
+						return buildChainExecutionErrorResult(formatOutputPathError(error), makeDetailsInput({ currentStepIndex: stepIndex, currentFlatIndex: globalTaskIndex + taskIndex }));
+					}
 					const validationError = validateFileOnlyOutputMode(behavior.outputMode, outputPath, `Parallel chain step ${stepIndex + 1} task ${taskIndex + 1} (${step.parallel[taskIndex]!.agent})`);
 					if (validationError) return buildChainExecutionErrorResult(validationError, makeDetailsInput({ currentStepIndex: stepIndex, currentFlatIndex: globalTaskIndex + taskIndex }));
 				}
@@ -823,9 +834,14 @@ export async function executeChain(params: ChainExecutionParams): Promise<ChainE
 
 			for (let taskIndex = 0; taskIndex < dynamicParallelStep.parallel.length; taskIndex++) {
 				const behavior = parallelBehaviors[taskIndex]!;
-				const outputPath = typeof behavior.output === "string"
-					? (path.isAbsolute(behavior.output) ? behavior.output : path.join(chainDir, behavior.output))
-					: undefined;
+				let outputPath: string | undefined;
+				try {
+					outputPath = resolveChainOutputPath(behavior.output, chainDir, ctx.cwd);
+				} catch (error) {
+					const message = formatOutputPathError(error);
+					dynamicGroupStatuses[stepIndex] = { status: "failed", error: message };
+					return buildChainExecutionErrorResult(message, makeDetailsInput({ currentStepIndex: stepIndex, currentFlatIndex: globalTaskIndex + taskIndex }));
+				}
 				const validationError = validateFileOnlyOutputMode(behavior.outputMode, outputPath, `Dynamic chain step ${stepIndex + 1} item ${taskIndex + 1} (${dynamicParallelStep.parallel[taskIndex]!.agent})`);
 				if (validationError) {
 					dynamicGroupStatuses[stepIndex] = { status: "failed", error: validationError };
@@ -1013,9 +1029,12 @@ export async function executeChain(params: ChainExecutionParams): Promise<ChainE
 				?? (seqStep.model ? resolveModelCandidate(seqStep.model, availableModels, ctx.model?.provider) : null)
 				?? resolveModelCandidate(agentConfig.model, availableModels, ctx.model?.provider);
 
-			const outputPath = typeof behavior.output === "string"
-				? (path.isAbsolute(behavior.output) ? behavior.output : path.join(chainDir, behavior.output))
-				: undefined;
+			let outputPath: string | undefined;
+			try {
+				outputPath = resolveChainOutputPath(behavior.output, chainDir, ctx.cwd);
+			} catch (error) {
+				return buildChainExecutionErrorResult(formatOutputPathError(error), makeDetailsInput({ currentStepIndex: stepIndex, currentFlatIndex: globalTaskIndex }));
+			}
 			const validationError = validateFileOnlyOutputMode(behavior.outputMode, outputPath, `Chain step ${stepIndex + 1} (${seqStep.agent})`);
 			if (validationError) {
 				return buildChainExecutionErrorResult(validationError, makeDetailsInput({ currentStepIndex: stepIndex, currentFlatIndex: globalTaskIndex }));
@@ -1054,6 +1073,7 @@ export async function executeChain(params: ChainExecutionParams): Promise<ChainE
 				artifactsDir: artifactConfig.enabled ? artifactsDir : undefined,
 				artifactConfig,
 				outputPath,
+				outputAllowedRoots: [ctx.cwd, os.tmpdir()],
 				outputMode: behavior.outputMode,
 				maxSubagentDepth,
 				maxExecutionTimeMs: agentConfig.maxExecutionTimeMs,
@@ -1157,11 +1177,9 @@ export async function executeChain(params: ChainExecutionParams): Promise<ChainE
 				};
 			}
 
-			if (behavior.output) {
+			if (behavior.output && outputPath) {
 				try {
-					const expectedPath = path.isAbsolute(behavior.output)
-						? behavior.output
-						: path.join(chainDir, behavior.output);
+					const expectedPath = outputPath;
 					if (!fs.existsSync(expectedPath)) {
 						const dirFiles = fs.readdirSync(chainDir);
 						const mdFiles = dirFiles.filter((file) => file.endsWith(".md") && file !== "progress.md");

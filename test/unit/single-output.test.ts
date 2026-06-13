@@ -8,6 +8,7 @@ import {
 	finalizeSingleOutput,
 	formatSavedOutputReference,
 	injectSingleOutputInstruction,
+	isOutputPathSafe,
 	normalizeSingleOutputOverride,
 	resolveSingleOutput,
 	resolveSingleOutputPath,
@@ -71,6 +72,48 @@ describe("resolveSingleOutputPath", () => {
 		const resolved = resolveSingleOutputPath("reviews/report.md", "/runtime", "nested/work");
 		assert.equal(resolved, path.resolve("/runtime", "nested/work", "reviews/report.md"));
 	});
+
+	it("rejects absolute output paths outside allowed roots", () => {
+		assert.throws(
+			() => resolveSingleOutputPath("/etc/passwd", "/repo", "/repo", ["/repo", os.tmpdir()]),
+			/Output path .* is outside allowed directories/,
+		);
+	});
+
+	it("allows absolute output paths inside allowed roots", () => {
+		const outputPath = path.join(os.tmpdir(), "pi-subagents-safe-output", "report.md");
+		assert.equal(resolveSingleOutputPath(outputPath, "/repo", "/repo", ["/repo", os.tmpdir()]), path.resolve(outputPath));
+	});
+
+	it("rejects relative outputs when an untrusted absolute cwd escapes allowed roots", () => {
+		const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-outside-cwd-"));
+		tempDirs.push(outsideDir);
+		const allowedDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-allowed-cwd-"));
+		tempDirs.push(allowedDir);
+		assert.throws(
+			() => resolveSingleOutputPath("report.md", allowedDir, outsideDir, [allowedDir]),
+			/Output path .* is outside allowed directories/,
+		);
+	});
+});
+
+describe("isOutputPathSafe", () => {
+	it("rejects path-prefix sibling escapes", () => {
+		assert.equal(isOutputPathSafe("/repo2/out.md", ["/repo"]), false);
+	});
+
+	it("rejects existing symlinks that point outside allowed roots", { skip: process.platform === "win32" ? "symlink behavior differs on Windows" : undefined }, () => {
+		const allowedDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-safe-root-"));
+		tempDirs.push(allowedDir);
+		const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-outside-root-"));
+		tempDirs.push(outsideDir);
+		const outsideFile = path.join(outsideDir, "target.md");
+		fs.writeFileSync(outsideFile, "outside", "utf-8");
+		const linkPath = path.join(allowedDir, "link.md");
+		fs.symlinkSync(outsideFile, linkPath);
+
+		assert.equal(isOutputPathSafe(linkPath, [allowedDir]), false);
+	});
 });
 
 describe("injectSingleOutputInstruction", () => {
@@ -121,6 +164,26 @@ describe("resolveSingleOutput", () => {
 		assert.equal(result.fullOutput, "fallback output");
 		assert.equal(result.savedPath, undefined);
 		assert.match(result.saveError ?? "", /Failed to read changed output file/);
+	});
+
+	it("revalidates allowed roots before persisting fallback output", { skip: process.platform === "win32" ? "symlink behavior differs on Windows" : undefined }, () => {
+		const allowedDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-output-allowed-"));
+		tempDirs.push(allowedDir);
+		const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-output-outside-"));
+		tempDirs.push(outsideDir);
+		const outputDir = path.join(allowedDir, "nested");
+		fs.mkdirSync(outputDir);
+		const outputPath = path.join(outputDir, "review.md");
+		const before = captureSingleOutputSnapshot(outputPath);
+		fs.rmdirSync(outputDir);
+		fs.symlinkSync(outsideDir, outputDir);
+
+		const result = resolveSingleOutput(outputPath, "fallback output", before, [allowedDir]);
+
+		assert.equal(result.fullOutput, "fallback output");
+		assert.equal(result.savedPath, undefined);
+		assert.match(result.saveError ?? "", /outside allowed directories/);
+		assert.equal(fs.existsSync(path.join(outsideDir, "review.md")), false);
 	});
 });
 

@@ -18,6 +18,17 @@ function textContent(result: ReturnType<typeof inspectSubagentStatus>): string {
 	return first?.type === "text" ? first.text : "";
 }
 
+function rmRecursive(pathToRemove: string): void {
+	for (let attempt = 0; attempt < 3; attempt++) {
+		try {
+			fs.rmSync(pathToRemove, { recursive: true, force: true });
+			return;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOTEMPTY" || attempt === 2) throw error;
+		}
+	}
+}
+
 describe("async run status inspection", () => {
 	it("repairs stale running status and reports diagnosis plus result path", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-run-status-stale-"));
@@ -205,7 +216,7 @@ describe("async run status inspection", () => {
 			assert.match(text, /Status: subagent\(\{ action: "status", id: "nested-status-child" \}\)/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
-			fs.rmSync(path.dirname(route.eventSink), { recursive: true, force: true });
+			rmRecursive(path.dirname(route.eventSink));
 		}
 	});
 
@@ -269,7 +280,7 @@ describe("async run status inspection", () => {
 			assert.ok(fs.existsSync(path.join(resultsDir, "nested", "run-stale-nested-root", "nested-stale.json")));
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
-			fs.rmSync(path.dirname(route.eventSink), { recursive: true, force: true });
+			rmRecursive(path.dirname(route.eventSink));
 			fs.rmSync(nestedAsyncDir, { recursive: true, force: true });
 		}
 	});
@@ -299,7 +310,7 @@ describe("async run status inspection", () => {
 			assert.match(textContent(result), /Warning: Nested status unavailable:/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
-			fs.rmSync(path.dirname(route.eventSink), { recursive: true, force: true });
+			rmRecursive(path.dirname(route.eventSink));
 		}
 	});
 
@@ -328,7 +339,7 @@ describe("async run status inspection", () => {
 			assert.match(textContent(result), /Warning: Nested status unavailable:/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
-			fs.rmSync(path.dirname(route.eventSink), { recursive: true, force: true });
+			rmRecursive(path.dirname(route.eventSink));
 		}
 	});
 
@@ -371,7 +382,7 @@ describe("async run status inspection", () => {
 			assert.match(text, /Resume: subagent\(\{ action: "resume", id: "nested-exact-child", message: "\.\.\." \}\)/);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
-			fs.rmSync(path.dirname(route.eventSink), { recursive: true, force: true });
+			rmRecursive(path.dirname(route.eventSink));
 		}
 	});
 
