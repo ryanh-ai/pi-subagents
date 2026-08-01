@@ -4,8 +4,10 @@ import * as path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import type { AsyncJobState, SubagentState } from "../../src/shared/types.ts";
 import {
+	buildNestedRouteIndex,
 	createNestedRoute,
 	hasLiveNestedDescendants,
+	nestedSummaryFromAsyncStatus,
 	parseNestedEventRecords,
 	projectNestedEvents,
 	resolveNestedParentAddressFromEnv,
@@ -69,6 +71,33 @@ function child(id: string, state: "queued" | "running" | "complete" | "failed" |
 		steps: [{ agent: "leaf", status: state === "running" ? "running" as const : "complete" as const }],
 	};
 }
+
+describe("nested route index", () => {
+	it("indexes routes by root run id in a single directory scan", () => {
+		const routeA = trackRoute("index-root-a");
+		const routeB = trackRoute("index-root-b");
+
+		const index = buildNestedRouteIndex();
+
+		assert.equal(index.get("index-root-a")?.capabilityToken, routeA.capabilityToken);
+		assert.equal(index.get("index-root-b")?.capabilityToken, routeB.capabilityToken);
+		assert.equal(index.get("missing-root"), undefined);
+	});
+
+	it("keeps at most one route when a root run id has duplicate route dirs", () => {
+		const first = trackRoute("dup-root");
+		const second = trackRoute("dup-root");
+
+		const index = buildNestedRouteIndex();
+
+		// readdir order is not guaranteed, so the contract is deduplication: exactly
+		// one route is indexed per root run id, not a specific winner.
+		const indexed = index.get("dup-root");
+		assert.ok(indexed, "expected one route for dup-root");
+		const tokens = new Set([first.capabilityToken, second.capabilityToken]);
+		assert.ok(tokens.has(indexed.capabilityToken), "indexed route must be one of the two created routes");
+	});
+});
 
 describe("nested event route validation", () => {
 	it("resolves nested parent addresses with full inherited path", () => {
@@ -297,5 +326,56 @@ describe("nested event parsing and projection", () => {
 		})}\n{"type":"subagent.nested.started"`, route);
 		assert.equal(records.length, 1);
 		assert.equal(records[0]?.child.id, "jsonl-good");
+	});
+
+
+	it("sanitizes malformed process-terminal proofs in nested status summaries", () => {
+		const summary = nestedSummaryFromAsyncStatus({
+			runId: "child-run",
+			mode: "single",
+			state: "complete",
+			startedAt: 1,
+			processTerminal: { version: 1, state: "bogus", runId: "child-run", runnerProcessInstanceId: "runner-1" } as never,
+			steps: [{
+				agent: "worker",
+				status: "complete",
+				processTerminal: { version: 1, state: "observed", runId: "wrong-run", runnerProcessInstanceId: "runner-1" } as never,
+			}],
+		}, "/tmp/child-run", { id: "child-run", parentRunId: "parent-run", depth: 1, mode: "single", ts: 2 });
+
+		assert.equal(summary.processTerminal?.state, "unknown");
+		assert.equal(summary.processTerminal?.reason, "proof-write-failed");
+		assert.equal(summary.steps?.[0]?.processTerminal?.state, "unknown");
+		assert.equal(summary.steps?.[0]?.processTerminal?.reason, "proof-write-failed");
+	});
+
+	it("removes evicted status files without replaying completed children", () => {
+		const route = trackRoute();
+		for (let index = 0; index < 1000; index++) {
+			writeNestedEvent(route, {
+				type: "subagent.nested.updated",
+				ts: index + 1,
+				parentRunId: "root-run",
+				parentStepIndex: 1,
+				child: child("nested-retained", "running", index + 1),
+			});
+		}
+		writeNestedEvent(route, {
+			type: "subagent.nested.completed",
+			ts: 1001,
+			parentRunId: "root-run",
+			parentStepIndex: 1,
+			child: child("nested-retained", "complete", 1001),
+		});
+
+		assert.equal(fs.readdirSync(route.eventSink).length, 1001);
+		const firstProjection = projectNestedEvents(route);
+		assert.equal(firstProjection.processedEvents.length, 1000);
+		assert.equal(fs.readdirSync(route.eventSink).length, 1000);
+		assert.equal(firstProjection.children[0]?.state, "complete");
+
+		const secondProjection = projectNestedEvents(route);
+		assert.deepEqual(secondProjection, firstProjection);
+		assert.equal(secondProjection.children[0]?.state, "complete");
 	});
 });

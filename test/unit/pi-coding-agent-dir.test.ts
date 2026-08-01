@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,16 +7,20 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { discoverAgentsAll } from "../../src/agents/agents.ts";
 import { handleCreate } from "../../src/agents/agent-management.ts";
 import { clearSkillCache, discoverAvailableSkills, resolveSkillPath } from "../../src/agents/skills.ts";
-import { loadConfig } from "../../src/extension/config.ts";
+import { loadConfig, updateConfig } from "../../src/extension/config.ts";
 import { diagnoseIntercomBridge, resolveIntercomBridge } from "../../src/intercom/intercom-bridge.ts";
 import { loadRunsForAgent, recordRun } from "../../src/runs/shared/run-history.ts";
-import { cleanupAllArtifactDirs } from "../../src/shared/artifacts.ts";
-import { getAgentDir } from "../../src/shared/utils.ts";
+import { cleanupAllArtifactDirs, getArtifactsDir, getProjectArtifactsDir } from "../../src/shared/artifacts.ts";
+import { TEMP_ARTIFACTS_DIR } from "../../src/shared/types.ts";
+import { getAgentDir, getConfigDirName, getProjectConfigDir, resolveConfigDirName } from "../../src/shared/utils.ts";
 
 let tempDir = "";
 let agentDir = "";
+let tempHome = "";
 let cwd = "";
 let oldAgentDir: string | undefined;
+let oldHome: string | undefined;
+let oldUserProfile: string | undefined;
 
 function writeFile(filePath: string, content: string): void {
 	fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -30,13 +35,29 @@ function readText(result: { content: Array<{ type: string; text?: string }> }): 
 	return first.text;
 }
 
+function taskHash(task: string): string {
+	return createHash("sha256").update(task).digest("hex");
+}
+
+function assertPrivateHistoryModes(historyPath: string): void {
+	if (process.platform === "win32") return;
+	assert.equal(fs.statSync(path.dirname(historyPath)).mode & 0o777, 0o700);
+	assert.equal(fs.statSync(historyPath).mode & 0o777, 0o600);
+}
+
 describe("PI_CODING_AGENT_DIR runtime paths", () => {
 	beforeEach(() => {
 		oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+		oldHome = process.env.HOME;
+		oldUserProfile = process.env.USERPROFILE;
 		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-coding-agent-dir-"));
+		tempHome = path.join(tempDir, "home");
 		agentDir = path.join(tempDir, "agent");
 		cwd = path.join(tempDir, "workspace");
 		fs.mkdirSync(cwd, { recursive: true });
+		fs.mkdirSync(tempHome, { recursive: true });
+		process.env.HOME = tempHome;
+		process.env.USERPROFILE = tempHome;
 		process.env.PI_CODING_AGENT_DIR = agentDir;
 		clearSkillCache();
 	});
@@ -44,29 +65,38 @@ describe("PI_CODING_AGENT_DIR runtime paths", () => {
 	afterEach(() => {
 		if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+		if (oldHome === undefined) delete process.env.HOME;
+		else process.env.HOME = oldHome;
+		if (oldUserProfile === undefined) delete process.env.USERPROFILE;
+		else process.env.USERPROFILE = oldUserProfile;
 		clearSkillCache();
 		fs.rmSync(tempDir, { recursive: true, force: true });
 	});
 
 	it("resolves the agent dir dynamically and loads extension config from it", () => {
+		assert.equal(resolveConfigDirName({ CONFIG_DIR_NAME: ".custom-pi" }), ".custom-pi");
+		assert.equal(resolveConfigDirName({ CONFIG_DIR_NAME: "" }), ".pi");
+		assert.equal(getConfigDirName(), ".pi");
+		assert.equal(getProjectConfigDir(cwd), path.join(cwd, ".pi"));
 		assert.equal(getAgentDir(), agentDir);
 
 		process.env.PI_CODING_AGENT_DIR = "~";
-		assert.equal(getAgentDir(), os.homedir());
+		assert.equal(getAgentDir(), tempHome);
 
 		process.env.PI_CODING_AGENT_DIR = "~/custom-agent-dir";
-		assert.equal(getAgentDir(), path.join(os.homedir(), "custom-agent-dir"));
+		assert.equal(getAgentDir(), path.join(tempHome, "custom-agent-dir"));
 
 		delete process.env.PI_CODING_AGENT_DIR;
-		assert.equal(getAgentDir(), path.join(os.homedir(), ".pi", "agent"));
+		assert.equal(getAgentDir(), path.join(tempHome, ".pi", "agent"));
 
 		process.env.PI_CODING_AGENT_DIR = agentDir;
 		const configPath = path.join(agentDir, "extensions", "subagent", "config.json");
-		writeFile(configPath, JSON.stringify({ asyncByDefault: true, maxSubagentDepth: 3 }));
+		writeFile(configPath, JSON.stringify({ asyncByDefault: true, maxSubagentDepth: 3, artifactDir: "session" }));
 
 		const config = loadConfig();
 		assert.equal(config.asyncByDefault, true);
 		assert.equal(config.maxSubagentDepth, 3);
+		assert.equal(config.artifactDir, "session");
 	});
 
 	it("discovers user agents, chains, and settings under the configured agent dir", () => {
@@ -150,13 +180,22 @@ Package skill content.
 		assert.ok(available.find((skill) => skill.name === "package-skill" && skill.source === "user-package"));
 	});
 
-	it("records run history and cleans session artifacts under the configured agent dir", () => {
-		recordRun("env-agent", "Inspect", 0, 42);
+	it("records private redacted run history and cleans session artifacts under the configured agent dir", () => {
+		const task = "Inspect customer ACME token=SECRET";
+		recordRun("env-agent", task, 0, 42);
 		const historyPath = path.join(agentDir, "run-history.jsonl");
 		assert.equal(fs.existsSync(historyPath), true);
+		assertPrivateHistoryModes(historyPath);
+
+		const rawHistory = fs.readFileSync(historyPath, "utf-8");
+		assert.doesNotMatch(rawHistory, /Inspect customer|ACME|SECRET/);
+		assert.match(rawHistory, /"task":"\[redacted\]"/);
+		assert.match(rawHistory, /"taskHash":"[a-f0-9]{64}"/);
+
 		const history = loadRunsForAgent("env-agent");
 		assert.equal(history.length, 1);
-		assert.equal(history[0]?.task, "Inspect");
+		assert.equal(history[0]?.task, "[redacted]");
+		assert.equal(history[0]?.taskHash, taskHash(task));
 		assert.equal(history[0]?.status, "ok");
 
 		const artifactPath = path.join(agentDir, "sessions", "session-1", "subagent-artifacts", "old_output.md");
@@ -168,11 +207,72 @@ Package skill content.
 		assert.equal(fs.existsSync(artifactPath), false);
 	});
 
-	it("uses the configured agent dir for default intercom bridge paths", () => {
-		const extensionDir = path.join(agentDir, "extensions", "pi-intercom");
-		const configPath = path.join(agentDir, "intercom", "config.json");
-		fs.mkdirSync(extensionDir, { recursive: true });
-		writeFile(configPath, JSON.stringify({ enabled: true }));
+	it("resolves configured artifact directory preferences", () => {
+		const sessionFile = path.join(agentDir, "sessions", "session-1", "session.jsonl");
+
+		assert.equal(getArtifactsDir(sessionFile, cwd), getProjectArtifactsDir(cwd));
+		assert.equal(getArtifactsDir(sessionFile, cwd, "project"), getProjectArtifactsDir(cwd));
+		assert.equal(getArtifactsDir(sessionFile, cwd, "session"), path.join(path.dirname(sessionFile), "subagent-artifacts"));
+		assert.equal(getArtifactsDir(sessionFile, cwd, "temp"), TEMP_ARTIFACTS_DIR);
+		assert.equal(getArtifactsDir(null, cwd, "session"), TEMP_ARTIFACTS_DIR);
+		assert.throws(() => getArtifactsDir(sessionFile, cwd, "workspace" as never), /Unsupported artifactDir/);
+	});
+
+	it("rejects invalid artifactDir config values", () => {
+		const configPath = path.join(agentDir, "extensions", "subagent", "config.json");
+		writeFile(configPath, JSON.stringify({ artifactDir: "workspace" }));
+
+		assert.throws(() => updateConfig((config) => config), /config\.artifactDir must be "project", "session", or "temp"/);
+	});
+
+	it("hardens and redacts existing run history while recording", () => {
+		const historyPath = path.join(agentDir, "run-history.jsonl");
+		fs.mkdirSync(agentDir, { recursive: true, mode: 0o755 });
+		fs.writeFileSync(historyPath, `${JSON.stringify({
+			agent: "env-agent",
+			task: "legacy customer secret",
+			ts: 1,
+			status: "ok",
+			duration: 2,
+		})}\nnot json with pasted secret\n`, { encoding: "utf-8", mode: 0o644 });
+
+		recordRun("env-agent", "new customer secret", 1, 9);
+
+		assertPrivateHistoryModes(historyPath);
+		const rawHistory = fs.readFileSync(historyPath, "utf-8");
+		assert.doesNotMatch(rawHistory, /legacy customer secret|new customer secret|not json with pasted secret/);
+
+		const history = loadRunsForAgent("env-agent");
+		assert.equal(history.length, 2);
+		assert.equal(history[0]?.task, "[redacted]");
+		assert.equal(history[0]?.taskHash, taskHash("new customer secret"));
+		assert.equal(history[0]?.status, "error");
+		assert.equal(history[0]?.exit, 1);
+		assert.equal(history[1]?.task, "[redacted]");
+		assert.equal(history[1]?.taskHash, taskHash("legacy customer secret"));
+	});
+
+	it("re-sanitizes run history after an external write", () => {
+		recordRun("env-agent", "first secret", 0, 1);
+		const historyPath = path.join(agentDir, "run-history.jsonl");
+		fs.appendFileSync(historyPath, `${JSON.stringify({
+			agent: "env-agent",
+			task: "externally written secret",
+			ts: 2,
+			status: "ok",
+			duration: 2,
+		})}\n`);
+
+		recordRun("env-agent", "second secret", 0, 3);
+
+		const rawHistory = fs.readFileSync(historyPath, "utf-8");
+		assert.doesNotMatch(rawHistory, /first secret|externally written secret|second secret/);
+		assert.equal(loadRunsForAgent("env-agent").length, 3);
+	});
+
+	it("uses the configured agent dir for subagent bridge instruction files", () => {
+		const instructionPath = path.join(agentDir, "extensions", "subagent", "bridge.md");
+		writeFile(instructionPath, "Native bridge for {orchestratorTarget}");
 
 		const diagnostic = diagnoseIntercomBridge({
 			config: { mode: "always" },
@@ -180,15 +280,15 @@ Package skill content.
 			orchestratorTarget: "main",
 		});
 		assert.equal(diagnostic.active, true);
-		assert.equal(diagnostic.extensionDir, path.resolve(extensionDir));
-		assert.equal(diagnostic.configPath, path.resolve(configPath));
+		assert.equal(diagnostic.extensionDir, "native:pi-subagents-supervisor-channel");
 
 		const bridge = resolveIntercomBridge({
-			config: { mode: "always" },
+			config: { mode: "always", instructionFile: "bridge.md" },
 			context: "fresh",
 			orchestratorTarget: "main",
 		});
 		assert.equal(bridge.active, true);
-		assert.equal(bridge.extensionDir, path.resolve(extensionDir));
+		assert.equal(bridge.extensionDir, "native:pi-subagents-supervisor-channel");
+		assert.match(bridge.instruction, /Native bridge for main/);
 	});
 });

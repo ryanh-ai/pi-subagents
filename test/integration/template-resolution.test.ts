@@ -25,7 +25,6 @@ const suppressProgressForReadOnlyTask = settings?.suppressProgressForReadOnlyTas
 const taskDisallowsFileUpdates = settings?.taskDisallowsFileUpdates;
 const isParallelStep = settings?.isParallelStep;
 const createChainDir = settings?.createChainDir;
-const createParallelDirs = settings?.createParallelDirs;
 const normalizeSkillInput = skills?.normalizeSkillInput;
 
 describe("resolveChainTemplates", { skip: !available ? "pi packages not available" : undefined }, () => {
@@ -190,27 +189,6 @@ describe("resolveParallelBehaviors", { skip: !available ? "pi packages not avail
 		);
 
 		assert.equal(behaviors[0]?.output, false);
-	});
-
-	it("sanitizes agent names before using them in parallel output paths", () => {
-		const behaviors = resolveParallelBehaviors(
-			[{ agent: "../../evil", task: "Review", output: "result.md" }],
-			[{ name: "../../evil" }],
-			0,
-		);
-
-		assert.equal(behaviors[0]?.output, path.join("parallel-0", "0-.._.._evil", "result.md"));
-	});
-
-	it("sanitizes agent names before creating parallel directories", () => {
-		const dir = createTempDir("parallel-dir-test-");
-		try {
-			createParallelDirs(dir, 0, 1, ["../../evil"]);
-			assert.equal(fs.existsSync(path.join(dir, "parallel-0", "0-.._.._evil")), true);
-			assert.equal(fs.existsSync(path.resolve(dir, "..", "evil")), false);
-		} finally {
-			removeTempDir(dir);
-		}
 	});
 });
 

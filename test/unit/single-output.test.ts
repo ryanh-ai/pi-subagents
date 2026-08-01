@@ -3,12 +3,14 @@ import { afterEach, describe, it } from "node:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { Message, Usage } from "@earendil-works/pi-ai";
 import {
 	captureSingleOutputSnapshot,
+	extractChildWrittenOutput,
 	finalizeSingleOutput,
 	formatSavedOutputReference,
+	injectOutputPathSystemPrompt,
 	injectSingleOutputInstruction,
-	isOutputPathSafe,
 	normalizeSingleOutputOverride,
 	resolveSingleOutput,
 	resolveSingleOutputPath,
@@ -73,53 +75,47 @@ describe("resolveSingleOutputPath", () => {
 		assert.equal(resolved, path.resolve("/runtime", "nested/work", "reviews/report.md"));
 	});
 
-	it("rejects absolute output paths outside allowed roots", () => {
-		assert.throws(
-			() => resolveSingleOutputPath("/etc/passwd", "/repo", "/repo", ["/repo", os.tmpdir()]),
-			/Output path .* is outside allowed directories/,
-		);
-	});
-
-	it("allows absolute output paths inside allowed roots", () => {
-		const outputPath = path.join(os.tmpdir(), "pi-subagents-safe-output", "report.md");
-		assert.equal(resolveSingleOutputPath(outputPath, "/repo", "/repo", ["/repo", os.tmpdir()]), path.resolve(outputPath));
-	});
-
-	it("rejects relative outputs when an untrusted absolute cwd escapes allowed roots", () => {
-		const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-outside-cwd-"));
-		tempDirs.push(outsideDir);
-		const allowedDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-allowed-cwd-"));
-		tempDirs.push(allowedDir);
-		assert.throws(
-			() => resolveSingleOutputPath("report.md", allowedDir, outsideDir, [allowedDir]),
-			/Output path .* is outside allowed directories/,
-		);
-	});
-});
-
-describe("isOutputPathSafe", () => {
-	it("rejects path-prefix sibling escapes", () => {
-		assert.equal(isOutputPathSafe("/repo2/out.md", ["/repo"]), false);
-	});
-
-	it("rejects existing symlinks that point outside allowed roots", { skip: process.platform === "win32" ? "symlink behavior differs on Windows" : undefined }, () => {
-		const allowedDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-safe-root-"));
-		tempDirs.push(allowedDir);
-		const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-outside-root-"));
-		tempDirs.push(outsideDir);
-		const outsideFile = path.join(outsideDir, "target.md");
-		fs.writeFileSync(outsideFile, "outside", "utf-8");
-		const linkPath = path.join(allowedDir, "link.md");
-		fs.symlinkSync(outsideFile, linkPath);
-
-		assert.equal(isOutputPathSafe(linkPath, [allowedDir]), false);
+	it("resolves relative output paths against an explicit artifact base", () => {
+		const resolved = resolveSingleOutputPath("reviews/report.md", "/runtime", "/requested", "/repo/.pi-subagents/artifacts/outputs/run-1");
+		assert.equal(resolved, path.resolve("/repo/.pi-subagents/artifacts/outputs/run-1", "reviews/report.md"));
 	});
 });
 
 describe("injectSingleOutputInstruction", () => {
-	it("appends output instruction with resolved path", () => {
-		const output = injectSingleOutputInstruction("Analyze this", "/tmp/report.md");
-		assert.match(output, /Write your findings to: \/tmp\/report.md/);
+	it("appends direct-write instructions for mutation-capable agents", () => {
+		const output = injectSingleOutputInstruction("Analyze this", "/tmp/report.md", { tools: ["read", "write"] });
+		assert.match(output, /Write your findings to exactly this path: \/tmp\/report.md/);
+		assert.match(output, /This path is authoritative for this run\./);
+		assert.match(output, /Ignore any other output filename or output path mentioned elsewhere/);
+	});
+
+	it("tells read-only agents to return the artifact for runtime persistence", () => {
+		const output = injectSingleOutputInstruction("Analyze this", "/tmp/report.md", { tools: ["read", "grep", "find", "ls"] });
+		assert.match(output, /Return the complete artifact in your final response\./);
+		assert.match(output, /runtime will persist it to exactly this path: \/tmp\/report\.md/);
+		assert.match(output, /Do not call contact_supervisor merely because no write-capable tool is available\./);
+		assert.doesNotMatch(output, /Write your findings to exactly this path/);
+	});
+});
+
+describe("injectOutputPathSystemPrompt", () => {
+	it("adds the authoritative runtime output path to the system prompt", () => {
+		const output = injectOutputPathSystemPrompt("Output format (`old.md`):", "/tmp/new.md");
+		assert.match(output, /^Output format \(`old\.md`\):/);
+		assert.match(output, /Runtime output path override:/);
+		assert.match(output, /Write your findings to exactly this path: \/tmp\/new\.md/);
+		assert.match(output, /Ignore any other output filename or output path mentioned elsewhere/);
+	});
+
+	it("uses runtime-persistence instructions in read-only system prompts", () => {
+		const output = injectOutputPathSystemPrompt("Analyze only", "/tmp/new.md", { tools: ["read"] });
+		assert.match(output, /Return the complete artifact in your final response\./);
+		assert.match(output, /runtime will persist it to exactly this path: \/tmp\/new\.md/);
+		assert.doesNotMatch(output, /Write your findings to exactly this path/);
+	});
+
+	it("leaves prompts unchanged when no output path is active", () => {
+		assert.equal(injectOutputPathSystemPrompt("Base prompt", undefined), "Base prompt");
 	});
 });
 
@@ -165,25 +161,87 @@ describe("resolveSingleOutput", () => {
 		assert.equal(result.savedPath, undefined);
 		assert.match(result.saveError ?? "", /Failed to read changed output file/);
 	});
+});
 
-	it("revalidates allowed roots before persisting fallback output", { skip: process.platform === "win32" ? "symlink behavior differs on Windows" : undefined }, () => {
-		const allowedDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-output-allowed-"));
-		tempDirs.push(allowedDir);
-		const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-output-outside-"));
-		tempDirs.push(outsideDir);
-		const outputDir = path.join(allowedDir, "nested");
-		fs.mkdirSync(outputDir);
-		const outputPath = path.join(outputDir, "review.md");
-		const before = captureSingleOutputSnapshot(outputPath);
-		fs.rmdirSync(outputDir);
-		fs.symlinkSync(outsideDir, outputDir);
+describe("extractChildWrittenOutput", () => {
+	const usage: Usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+	const toolCall = (id: string, name: string, args: Record<string, unknown>): Message => ({
+		role: "assistant",
+		content: [{ type: "toolCall", id, name, arguments: args }],
+		api: "test",
+		provider: "test",
+		model: "mock/test-model",
+		usage,
+		stopReason: "toolUse",
+		timestamp: 0,
+	});
+	const toolResult = (id: string, isError = false): Message => ({
+		role: "toolResult",
+		toolCallId: id,
+		toolName: "write",
+		content: [{ type: "text", text: isError ? "write failed" : "ok" }],
+		isError,
+		timestamp: 0,
+	});
+	const completedWrite = (id: string, writePath: string, content: string): Message[] => [
+		toolCall(id, "write", { path: writePath, content }),
+		toolResult(id),
+	];
 
-		const result = resolveSingleOutput(outputPath, "fallback output", before, [allowedDir]);
+	it("returns the last successfully written content for the configured path", () => {
+		const messages = [
+			...completedWrite("w1", "/tmp/out.md", "draft"),
+			...completedWrite("w2", "/tmp/other.md", "unrelated"),
+			...completedWrite("w3", "/tmp/out.md", "final report"),
+		];
+		assert.equal(extractChildWrittenOutput(messages, "/tmp/out.md", "/repo"), "final report");
+	});
 
-		assert.equal(result.fullOutput, "fallback output");
-		assert.equal(result.savedPath, undefined);
-		assert.match(result.saveError ?? "", /outside allowed directories/);
-		assert.equal(fs.existsSync(path.join(outsideDir, "review.md")), false);
+	it("ignores write calls whose tool result failed", () => {
+		const failedOnly = [toolCall("w1", "write", { path: "/tmp/out.md", content: "never landed" }), toolResult("w1", true)];
+		assert.equal(extractChildWrittenOutput(failedOnly, "/tmp/out.md", "/repo"), undefined);
+
+		const failedAfterSuccess = [
+			...completedWrite("w1", "/tmp/out.md", "landed"),
+			toolCall("w2", "write", { path: "/tmp/out.md", content: "never landed" }),
+			toolResult("w2", true),
+		];
+		assert.equal(extractChildWrittenOutput(failedAfterSuccess, "/tmp/out.md", "/repo"), "landed");
+	});
+
+	it("ignores write calls with no confirmed successful tool result", () => {
+		const missingResult = [toolCall("w1", "write", { path: "/tmp/out.md", content: "unconfirmed" })];
+		assert.equal(extractChildWrittenOutput(missingResult, "/tmp/out.md", "/repo"), undefined);
+
+		const missingStatus = [
+			toolCall("w1", "write", { path: "/tmp/out.md", content: "unconfirmed" }),
+			{ role: "toolResult", toolCallId: "w1", toolName: "write", content: [{ type: "text", text: "unknown" }], timestamp: 0 } as Message,
+		];
+		assert.equal(extractChildWrittenOutput(missingStatus, "/tmp/out.md", "/repo"), undefined);
+	});
+
+	it("resolves relative write paths against the child cwd", () => {
+		const messages = completedWrite("w1", "reports/out.md", "relative content");
+		assert.equal(extractChildWrittenOutput(messages, "/repo/reports/out.md", "/repo"), "relative content");
+		assert.equal(extractChildWrittenOutput(messages, "/elsewhere/reports/out.md", "/repo"), undefined);
+	});
+
+	it("matches configured output paths case-insensitively on Windows", { skip: process.platform !== "win32" ? "Windows path comparison" : undefined }, () => {
+		const writePath = path.join("C:\\Repo", "Reports", "Output.md");
+		const configuredPath = writePath.toLowerCase();
+		assert.equal(extractChildWrittenOutput(completedWrite("w1", writePath, "Windows report"), configuredPath, "C:\\Repo"), "Windows report");
+	});
+
+	it("ignores non-write tools and missing arguments", () => {
+		const messages = [
+			toolCall("e1", "edit", { path: "/tmp/out.md", oldText: "a", newText: "b" }),
+			toolResult("e1"),
+			toolCall("w1", "write", { path: "/tmp/out.md" }),
+			toolResult("w1"),
+		];
+		assert.equal(extractChildWrittenOutput(messages, "/tmp/out.md", "/repo"), undefined);
+		assert.equal(extractChildWrittenOutput(undefined, "/tmp/out.md", "/repo"), undefined);
+		assert.equal(extractChildWrittenOutput(messages, undefined, "/repo"), undefined);
 	});
 });
 

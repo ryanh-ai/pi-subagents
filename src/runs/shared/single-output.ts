@@ -1,11 +1,54 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { Message } from "@earendil-works/pi-ai";
 import type { OutputMode, SavedOutputReference } from "../../shared/types.ts";
+import { hasMutationToolCapability } from "./completion-guard.ts";
 
 export interface SingleOutputSnapshot {
 	exists: boolean;
 	mtimeMs?: number;
 	size?: number;
+}
+
+/**
+ * Content the child itself sent to the configured output path, taken from its
+ * last `write` tool call whose tool result reports success. Unlike reading the
+ * path from disk, this cannot be polluted by a sibling run writing the same
+ * path (#420); requiring the successful tool result keeps failed, cancelled,
+ * or unanswered write calls from counting as authored output. Returns
+ * undefined when no such write exists (e.g. bash or edit-based construction),
+ * in which case callers must not assume file authorship.
+ */
+export function extractChildWrittenOutput(
+	messages: Message[] | undefined,
+	outputPath: string | undefined,
+	cwd?: string,
+): string | undefined {
+	if (!messages?.length || !outputPath) return undefined;
+	const resolvedTarget = path.resolve(cwd ?? ".", outputPath);
+	const comparableTarget = process.platform === "win32" ? resolvedTarget.toLowerCase() : resolvedTarget;
+	const successfulCallIds = new Set<string>();
+	for (const message of messages) {
+		if (message.role === "toolResult" && message.isError === false && typeof message.toolCallId === "string") {
+			successfulCallIds.add(message.toolCallId);
+		}
+	}
+	let content: string | undefined;
+	for (const message of messages) {
+		if (message.role !== "assistant") continue;
+		for (const part of message.content) {
+			if (part.type !== "toolCall" || part.name !== "write" || !successfulCallIds.has(part.id)) continue;
+			const args = typeof part.arguments === "object" && part.arguments !== null && !Array.isArray(part.arguments)
+				? part.arguments as Record<string, unknown>
+				: {};
+			if (typeof args.path !== "string" || typeof args.content !== "string") continue;
+			const resolvedWritePath = path.resolve(cwd ?? ".", args.path);
+			const comparableWritePath = process.platform === "win32" ? resolvedWritePath.toLowerCase() : resolvedWritePath;
+			if (comparableWritePath !== comparableTarget) continue;
+			content = args.content;
+		}
+	}
+	return content;
 }
 
 export function normalizeSingleOutputOverride(
@@ -18,73 +61,50 @@ export function normalizeSingleOutputOverride(
 	return undefined;
 }
 
-/**
- * Check whether a resolved absolute path is contained within at least one of
- * the provided root directories. Prevents callers from writing output files to
- * arbitrary filesystem locations (for example ~/.ssh or /etc) when an
- * attacker-controlled absolute path is supplied as the `output` parameter.
- */
-function containsPath(root: string, candidate: string): boolean {
-	const relative = path.relative(root, candidate);
-	return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
-}
-
-function realpathIfExists(candidate: string): string | undefined {
-	try {
-		return fs.realpathSync(candidate);
-	} catch {
-		return undefined;
-	}
-}
-
-function canonicalizeOutputCandidate(resolvedAbsPath: string): string | undefined {
-	const resolved = path.resolve(resolvedAbsPath);
-	const existingTarget = realpathIfExists(resolved);
-	if (existingTarget) return existingTarget;
-
-	let existingParent = path.dirname(resolved);
-	while (!fs.existsSync(existingParent)) {
-		const next = path.dirname(existingParent);
-		if (next === existingParent) return undefined;
-		existingParent = next;
-	}
-	const realParent = realpathIfExists(existingParent);
-	if (!realParent) return undefined;
-	return path.resolve(realParent, path.relative(existingParent, resolved));
-}
-
-export function isOutputPathSafe(resolvedAbsPath: string, allowedRoots: string[]): boolean {
-	const candidate = canonicalizeOutputCandidate(resolvedAbsPath);
-	if (!candidate) return false;
-	return allowedRoots.some((root) => {
-		const normalizedRoot = realpathIfExists(path.resolve(root)) ?? path.resolve(root);
-		return containsPath(normalizedRoot, candidate);
-	});
-}
-
 export function resolveSingleOutputPath(
 	output: string | boolean | undefined,
 	runtimeCwd: string,
 	requestedCwd?: string,
-	allowedRoots?: string[],
+	relativeBaseDir?: string,
 ): string | undefined {
 	if (typeof output !== "string" || !output || output === "false" || output === "true") return undefined;
+	if (path.isAbsolute(output)) return output;
+	if (relativeBaseDir) return path.resolve(relativeBaseDir, output);
 	const baseCwd = requestedCwd
 		? (path.isAbsolute(requestedCwd) ? requestedCwd : path.resolve(runtimeCwd, requestedCwd))
 		: runtimeCwd;
-	const resolved = path.isAbsolute(output) ? path.resolve(output) : path.resolve(baseCwd, output);
-	if (allowedRoots?.length && !isOutputPathSafe(resolved, allowedRoots)) {
-		throw new Error(
-			`Output path "${resolved}" is outside allowed directories. `
-			+ `Allowed roots: ${allowedRoots.map((root) => path.resolve(root)).join(", ")}`,
-		);
-	}
-	return resolved;
+	return path.resolve(baseCwd, output);
 }
 
-export function injectSingleOutputInstruction(task: string, outputPath: string | undefined): string {
+interface OutputInstructionCapabilities {
+	tools?: string[];
+	mcpDirectTools?: string[];
+}
+
+function formatOutputPathInstruction(outputPath: string, capabilities?: OutputInstructionCapabilities): string {
+	const delivery = !capabilities || hasMutationToolCapability(capabilities.tools, capabilities.mcpDirectTools)
+		? `Write your findings to exactly this path: ${outputPath}`
+		: [
+			"Return the complete artifact in your final response.",
+			`The runtime will persist it to exactly this path: ${outputPath}`,
+			"Do not call contact_supervisor merely because no write-capable tool is available.",
+		].join("\n");
+	return [
+		delivery,
+		"This path is authoritative for this run.",
+		"Ignore any other output filename or output path mentioned elsewhere, including output destinations in the base agent prompt, system prompt, or task instructions.",
+	].join("\n");
+}
+
+export function injectSingleOutputInstruction(task: string, outputPath: string | undefined, capabilities?: OutputInstructionCapabilities): string {
 	if (!outputPath) return task;
-	return `${task}\n\n---\n**Output:** Write your findings to: ${outputPath}`;
+	return `${task}\n\n---\n**Output:**\n${formatOutputPathInstruction(outputPath, capabilities)}`;
+}
+
+export function injectOutputPathSystemPrompt(systemPrompt: string, outputPath: string | undefined, capabilities?: OutputInstructionCapabilities): string {
+	if (!outputPath) return systemPrompt;
+	const instruction = `Runtime output path override:\n${formatOutputPathInstruction(outputPath, capabilities)}`;
+	return systemPrompt ? `${systemPrompt}\n\n${instruction}` : instruction;
 }
 
 function countLines(text: string): number {
@@ -135,30 +155,14 @@ export function captureSingleOutputSnapshot(outputPath: string | undefined): Sin
 	}
 }
 
-function validateAllowedOutputPath(outputPath: string, allowedRoots: string[] | undefined): string | undefined {
-	if (!allowedRoots?.length || isOutputPathSafe(outputPath, allowedRoots)) return undefined;
-	return `Refusing to access output path outside allowed directories: ${path.resolve(outputPath)}. Allowed roots: ${allowedRoots.map((root) => path.resolve(root)).join(", ")}`;
-}
-
 function persistSingleOutput(
 	outputPath: string | undefined,
 	fullOutput: string,
-	allowedRoots?: string[],
 ): { savedPath?: string; error?: string } {
 	if (!outputPath) return {};
-	const initialValidation = validateAllowedOutputPath(outputPath, allowedRoots);
-	if (initialValidation) return { error: initialValidation };
 	try {
 		fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-		const postMkdirValidation = validateAllowedOutputPath(outputPath, allowedRoots);
-		if (postMkdirValidation) return { error: postMkdirValidation };
-		const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW ?? 0);
-		const fd = fs.openSync(outputPath, flags, 0o600);
-		try {
-			fs.writeFileSync(fd, fullOutput, "utf-8");
-		} finally {
-			fs.closeSync(fd);
-		}
+		fs.writeFileSync(outputPath, fullOutput, "utf-8");
 		return { savedPath: outputPath };
 	} catch (err) {
 		return { error: err instanceof Error ? err.message : String(err) };
@@ -169,11 +173,8 @@ export function resolveSingleOutput(
 	outputPath: string | undefined,
 	fallbackOutput: string,
 	beforeRun: SingleOutputSnapshot | undefined,
-	allowedRoots?: string[],
 ): { fullOutput: string; savedPath?: string; saveError?: string } {
 	if (!outputPath) return { fullOutput: fallbackOutput };
-	const validationError = validateAllowedOutputPath(outputPath, allowedRoots);
-	if (validationError) return { fullOutput: fallbackOutput, saveError: validationError };
 
 	let changedSinceStart = false;
 	try {
@@ -193,8 +194,6 @@ export function resolveSingleOutput(
 
 	if (changedSinceStart) {
 		try {
-			const readValidationError = validateAllowedOutputPath(outputPath, allowedRoots);
-			if (readValidationError) return { fullOutput: fallbackOutput, saveError: readValidationError };
 			return { fullOutput: fs.readFileSync(outputPath, "utf-8"), savedPath: outputPath };
 		} catch (error) {
 			return {
@@ -204,7 +203,7 @@ export function resolveSingleOutput(
 		}
 	}
 
-	const save = persistSingleOutput(outputPath, fallbackOutput, allowedRoots);
+	const save = persistSingleOutput(outputPath, fallbackOutput);
 	if (save.savedPath) return { fullOutput: fallbackOutput, savedPath: save.savedPath };
 	return { fullOutput: fallbackOutput, saveError: save.error };
 }
