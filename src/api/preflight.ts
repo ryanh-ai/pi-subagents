@@ -31,6 +31,7 @@ export type SubagentLaunchContractReasonCode =
 	| "denied_required_tool"
 	| "invalid_artifact_dir"
 	| "invalid_cwd"
+	| "invalid_output_path"
 	| "unsupported_mode";
 
 export interface SubagentLaunchContractDiagnostic {
@@ -283,7 +284,15 @@ export async function resolveSubagentLaunchContract(input: SubagentLaunchContrac
 	const artifactsEnabled = input.artifacts !== false;
 	const artifactsDir = artifactsEnabled ? getArtifactsDir(input.parentSessionFile ?? null, effectiveCwd, input.artifactDir ?? "project") : undefined;
 	const artifactPaths = artifactsDir ? getArtifactPaths(artifactsDir, runId, agent.name, 0) : undefined;
-	const outputPath = resolveSingleOutputPath(behavior.output, effectiveCwd, effectiveCwd, artifactsDir ? path.join(artifactsDir, "outputs", runId) : undefined);
+	const outputBaseDir = artifactsDir ? path.join(artifactsDir, "outputs", runId) : undefined;
+	let outputPath: string | undefined;
+	try {
+		outputPath = resolveSingleOutputPath(behavior.output, effectiveCwd, effectiveCwd, outputBaseDir, [effectiveCwd, ...(outputBaseDir ? [outputBaseDir] : [])]);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		diagnostics.push({ code: "invalid_output_path", severity: "error", message });
+		return { ok: false, code: "invalid_output_path", message, diagnostics };
+	}
 	const sessionRoot = input.sessionDir ? path.resolve(input.sessionDir) : input.sessionRoot ? path.join(path.resolve(input.sessionRoot), runId) : undefined;
 	const sessionDir = sessionRoot ? path.join(sessionRoot, "run-0") : undefined;
 	const lifecycleAsyncDir = input.nestedRootRunId

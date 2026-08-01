@@ -386,6 +386,10 @@ export function buildChainInstructions(
 // Parallel Step Support
 // =============================================================================
 
+export function sanitizeParallelAgentSegment(agentName: string): string {
+	return agentName.replace(/[^a-zA-Z0-9_.-]/g, "_") || "agent";
+}
+
 /**
  * Resolve behaviors for all tasks in a parallel step.
  * Creates namespaced output paths to avoid collisions.
@@ -403,7 +407,7 @@ export function resolveParallelBehaviors(
 		}
 
 		// Build subdirectory path for this parallel task
-		const subdir = path.join(`parallel-${stepIndex}`, `${taskIndex}-${task.agent}`);
+		const subdir = path.join(`parallel-${stepIndex}`, `${taskIndex}-${sanitizeParallelAgentSegment(task.agent)}`);
 
 		// Output: task override > agent default (namespaced) > false
 		// Absolute paths pass through unchanged; relative paths get namespaced under subdir
@@ -465,7 +469,7 @@ export function createParallelDirs(
 	agentNames: string[],
 ): void {
 	for (let i = 0; i < taskCount; i++) {
-		const subdir = path.join(chainDir, `parallel-${stepIndex}`, `${i}-${agentNames[i]}`);
+		const subdir = path.join(chainDir, `parallel-${stepIndex}`, `${i}-${sanitizeParallelAgentSegment(agentNames[i] ?? "agent")}`);
 		fs.mkdirSync(subdir, { recursive: true });
 	}
 }

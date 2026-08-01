@@ -296,6 +296,16 @@ Project prompt.
 		const invalidArtifactDir = await resolveSubagentLaunchContract({ agent: "worker", cwd, artifactDir: "bogus" as never });
 		assert.equal(invalidArtifactDir.ok, false);
 		assert.equal(invalidArtifactDir.code, "invalid_artifact_dir");
+
+		const invalidOutputPath = await resolveSubagentLaunchContract({
+			agent: "worker",
+			cwd,
+			artifacts: false,
+			output: path.join(tempDir, "outside.md"),
+		});
+		assert.equal(invalidOutputPath.ok, false);
+		assert.equal(invalidOutputPath.code, "invalid_output_path");
+		assert.match(invalidOutputPath.message, /outside allowed directories/);
 	});
 
 	it("projects MCP, extension, fanout, structured-output, and fork diagnostics", async () => {

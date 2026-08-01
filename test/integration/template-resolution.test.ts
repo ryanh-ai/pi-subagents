@@ -21,6 +21,7 @@ const resolveChainTemplates = settings?.resolveChainTemplates;
 const buildChainInstructions = settings?.buildChainInstructions;
 const resolveStepBehavior = settings?.resolveStepBehavior;
 const resolveParallelBehaviors = settings?.resolveParallelBehaviors;
+const createParallelDirs = settings?.createParallelDirs;
 const suppressProgressForReadOnlyTask = settings?.suppressProgressForReadOnlyTask;
 const taskDisallowsFileUpdates = settings?.taskDisallowsFileUpdates;
 const isParallelStep = settings?.isParallelStep;
@@ -181,6 +182,19 @@ describe("resolveStepBehavior", { skip: !available ? "pi packages not available"
 });
 
 describe("resolveParallelBehaviors", { skip: !available ? "pi packages not available" : undefined }, () => {
+	it("sanitizes agent names in output paths and created directories", () => {
+		const behaviors = resolveParallelBehaviors(
+			[{ agent: "../../evil", task: "Review", output: "result.md" }],
+			[{ name: "../../evil" }],
+			0,
+		);
+		assert.equal(behaviors[0]?.output, path.join("parallel-0", "0-.._.._evil", "result.md"));
+		const dir = createTempDir("parallel-dir-test-");
+		createParallelDirs(dir, 0, 1, ["../../evil"]);
+		assert.equal(fs.existsSync(path.join(dir, "parallel-0", "0-.._.._evil")), true);
+		assert.equal(fs.existsSync(path.resolve(dir, "..", "evil")), false);
+	});
+
 	it("string false agent default disables output in chain parallel tasks", () => {
 		const behaviors = resolveParallelBehaviors(
 			[{ agent: "reviewer", task: "Review" }],

@@ -66,14 +66,74 @@ export function resolveSingleOutputPath(
 	runtimeCwd: string,
 	requestedCwd?: string,
 	relativeBaseDir?: string,
+	allowedRoots?: string[],
 ): string | undefined {
 	if (typeof output !== "string" || !output || output === "false" || output === "true") return undefined;
-	if (path.isAbsolute(output)) return output;
-	if (relativeBaseDir) return path.resolve(relativeBaseDir, output);
 	const baseCwd = requestedCwd
 		? (path.isAbsolute(requestedCwd) ? requestedCwd : path.resolve(runtimeCwd, requestedCwd))
 		: runtimeCwd;
-	return path.resolve(baseCwd, output);
+	const resolved = path.isAbsolute(output) ? path.resolve(output) : path.resolve(relativeBaseDir ?? baseCwd, output);
+	const effectiveRoots = [...(allowedRoots ?? []), ...(relativeBaseDir ? [relativeBaseDir] : [])];
+	if (effectiveRoots.length > 0 && !isOutputPathSafe(resolved, effectiveRoots)) {
+		throw new Error(`Output path "${resolved}" is outside allowed directories. Allowed roots: ${effectiveRoots.map((root) => path.resolve(root)).join(", ")}`);
+	}
+	return resolved;
+}
+
+function containsPath(root: string, candidate: string): boolean {
+	const relative = path.relative(root, candidate);
+	return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function realpathIfExists(candidate: string): string | undefined {
+	try {
+		return fs.realpathSync(candidate);
+	} catch {
+		return undefined;
+	}
+}
+
+function openedDescriptorPath(fd: number): string | undefined {
+	for (const prefix of ["/proc/self/fd", "/dev/fd"]) {
+		const resolved = realpathIfExists(path.join(prefix, String(fd)));
+		if (resolved) return resolved.replace(/ \(deleted\)$/, "");
+	}
+	return undefined;
+}
+
+function validateOpenedDescriptor(fd: number, allowedRoots: string[] | undefined): string | undefined {
+	let stat: fs.Stats;
+	try {
+		stat = fs.fstatSync(fd);
+	} catch (error) {
+		return `Failed to inspect output file descriptor: ${error instanceof Error ? error.message : String(error)}`;
+	}
+	if (!stat.isFile()) return "Refusing output file descriptor that is not a regular file.";
+	if (stat.nlink !== 1) return `Refusing output file descriptor with unsafe hard-link count: ${stat.nlink}.`;
+	if (!allowedRoots?.length) return undefined;
+	const openedPath = openedDescriptorPath(fd);
+	if (openedPath && isOutputPathSafe(openedPath, allowedRoots)) return undefined;
+	return `Refusing output file descriptor outside allowed directories. Allowed roots: ${allowedRoots.map((root) => path.resolve(root)).join(", ")}`;
+}
+
+function canonicalizeOutputCandidate(resolvedAbsPath: string): string | undefined {
+	const resolved = path.resolve(resolvedAbsPath);
+	const existingTarget = realpathIfExists(resolved);
+	if (existingTarget) return existingTarget;
+	let existingParent = path.dirname(resolved);
+	while (!fs.existsSync(existingParent)) {
+		const next = path.dirname(existingParent);
+		if (next === existingParent) return undefined;
+		existingParent = next;
+	}
+	const realParent = realpathIfExists(existingParent);
+	return realParent ? path.resolve(realParent, path.relative(existingParent, resolved)) : undefined;
+}
+
+export function isOutputPathSafe(resolvedAbsPath: string, allowedRoots: string[]): boolean {
+	const candidate = canonicalizeOutputCandidate(resolvedAbsPath);
+	if (!candidate) return false;
+	return allowedRoots.some((root) => containsPath(realpathIfExists(path.resolve(root)) ?? path.resolve(root), candidate));
 }
 
 interface OutputInstructionCapabilities {
@@ -158,11 +218,32 @@ export function captureSingleOutputSnapshot(outputPath: string | undefined): Sin
 function persistSingleOutput(
 	outputPath: string | undefined,
 	fullOutput: string,
+	allowedRoots?: string[],
 ): { savedPath?: string; error?: string } {
 	if (!outputPath) return {};
+	const initialValidation = validateAllowedOutputPath(outputPath, allowedRoots);
+	if (initialValidation) return { error: initialValidation };
 	try {
 		fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-		fs.writeFileSync(outputPath, fullOutput, "utf-8");
+		const postMkdirValidation = validateAllowedOutputPath(outputPath, allowedRoots);
+		if (postMkdirValidation) return { error: postMkdirValidation };
+		const noFollow = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
+		let fd: number;
+		try {
+			fd = fs.openSync(outputPath, fs.constants.O_WRONLY | noFollow);
+		} catch (error) {
+			const code = error && typeof error === "object" && "code" in error ? (error as { code?: unknown }).code : undefined;
+			if (code !== "ENOENT") throw error;
+			fd = fs.openSync(outputPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollow, 0o600);
+		}
+		try {
+			const descriptorValidation = validateOpenedDescriptor(fd, allowedRoots);
+			if (descriptorValidation) return { error: descriptorValidation };
+			fs.ftruncateSync(fd, 0);
+			fs.writeFileSync(fd, fullOutput, "utf-8");
+		} finally {
+			fs.closeSync(fd);
+		}
 		return { savedPath: outputPath };
 	} catch (err) {
 		return { error: err instanceof Error ? err.message : String(err) };
@@ -173,8 +254,11 @@ export function resolveSingleOutput(
 	outputPath: string | undefined,
 	fallbackOutput: string,
 	beforeRun: SingleOutputSnapshot | undefined,
+	allowedRoots?: string[],
 ): { fullOutput: string; savedPath?: string; saveError?: string } {
 	if (!outputPath) return { fullOutput: fallbackOutput };
+	const validationError = validateAllowedOutputPath(outputPath, allowedRoots);
+	if (validationError) return { fullOutput: fallbackOutput, saveError: validationError };
 
 	let changedSinceStart = false;
 	try {
@@ -194,7 +278,17 @@ export function resolveSingleOutput(
 
 	if (changedSinceStart) {
 		try {
-			return { fullOutput: fs.readFileSync(outputPath, "utf-8"), savedPath: outputPath };
+			const readValidationError = validateAllowedOutputPath(outputPath, allowedRoots);
+			if (readValidationError) return { fullOutput: fallbackOutput, saveError: readValidationError };
+			const noFollow = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
+			const fd = fs.openSync(outputPath, fs.constants.O_RDONLY | noFollow);
+			try {
+				const descriptorValidation = validateOpenedDescriptor(fd, allowedRoots);
+				if (descriptorValidation) return { fullOutput: fallbackOutput, saveError: descriptorValidation };
+				return { fullOutput: fs.readFileSync(fd, "utf-8"), savedPath: outputPath };
+			} finally {
+				fs.closeSync(fd);
+			}
 		} catch (error) {
 			return {
 				fullOutput: fallbackOutput,
@@ -203,9 +297,14 @@ export function resolveSingleOutput(
 		}
 	}
 
-	const save = persistSingleOutput(outputPath, fallbackOutput);
+	const save = persistSingleOutput(outputPath, fallbackOutput, allowedRoots);
 	if (save.savedPath) return { fullOutput: fallbackOutput, savedPath: save.savedPath };
 	return { fullOutput: fallbackOutput, saveError: save.error };
+}
+
+function validateAllowedOutputPath(outputPath: string, allowedRoots: string[] | undefined): string | undefined {
+	if (!allowedRoots?.length || isOutputPathSafe(outputPath, allowedRoots)) return undefined;
+	return `Refusing to access output path outside allowed directories: ${path.resolve(outputPath)}. Allowed roots: ${allowedRoots.map((root) => path.resolve(root)).join(", ")}`;
 }
 
 export function finalizeSingleOutput(params: {

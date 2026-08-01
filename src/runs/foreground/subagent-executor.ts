@@ -34,6 +34,7 @@ import {
 	isParallelStep,
 	isDynamicParallelStep,
 	resolveStepBehavior,
+	sanitizeParallelAgentSegment,
 	suppressProgressForReadOnlyTask,
 	taskDisallowsFileUpdates,
 	type ChainStep,
@@ -2618,6 +2619,10 @@ function buildChainWorktreeTaskCwdError(chain: ChainStep[], sharedCwd: string): 
 	return undefined;
 }
 
+function outputAllowedRoots(ctxCwd: string, executionCwd: string, outputBaseDir?: string): string[] {
+	return [ctxCwd, executionCwd, ...(outputBaseDir ? [outputBaseDir] : [])];
+}
+
 function resolveParallelTaskCwd(
 	task: TaskParam,
 	paramsCwd: string,
@@ -2694,7 +2699,7 @@ function findDuplicateParallelOutputPath(input: {
 		if (!behavior?.output) continue;
 		const task = input.tasks[index]!;
 		const taskCwd = resolveParallelTaskCwd(task, input.paramsCwd, input.worktreeSetup, index);
-		const outputPath = resolveSingleOutputPath(behavior.output, input.ctxCwd, taskCwd, input.outputBaseDir);
+		const outputPath = resolveSingleOutputPath(behavior.output, input.ctxCwd, taskCwd, input.outputBaseDir, outputAllowedRoots(input.ctxCwd, taskCwd, input.outputBaseDir));
 		if (!outputPath) continue;
 		const previous = seen.get(outputPath);
 		if (previous) {
@@ -2735,7 +2740,7 @@ async function runForegroundParallelTasks(input: ForegroundParallelRunInput): Pr
 		const progressInstructions = behavior
 			? buildChainInstructions({ ...behavior, output: false, reads: false }, input.progressDir, index === input.firstProgressIndex)
 			: { prefix: "", suffix: "" };
-		const outputPath = resolveSingleOutputPath(behavior?.output, input.ctx.cwd, taskCwd, input.outputBaseDir);
+		const outputPath = resolveSingleOutputPath(behavior?.output, input.ctx.cwd, taskCwd, input.outputBaseDir, outputAllowedRoots(input.ctx.cwd, taskCwd, input.outputBaseDir));
 		const agentConfig = input.agents.find((agent) => agent.name === task.agent);
 		const taskText = injectSingleOutputInstruction(
 			`${readInstructions.prefix}${input.taskTexts[index]!}${progressInstructions.suffix}`,
@@ -2776,6 +2781,7 @@ async function runForegroundParallelTasks(input: ForegroundParallelRunInput): Pr
 			artifactConfig: input.artifactConfig,
 			maxOutput: input.maxOutput,
 			outputPath,
+			outputAllowedRoots: outputAllowedRoots(input.ctx.cwd, taskCwd, input.outputBaseDir),
 			outputMode: behavior?.outputMode,
 			maxSubagentDepth: input.maxSubagentDepths[index],
 			waitToolEnabled: input.waitToolEnabled,
@@ -3059,7 +3065,7 @@ async function runParallelPath(data: ExecutionContextData, deps: ExecutorDeps): 
 	const behaviors = tasks.map((task, index) => {
 		let behavior = suppressProgressForReadOnlyTask(resolveStepBehavior(agentConfigs[index]!, behaviorOverrides[index]!), taskTexts[index]);
 		if (behaviorOverrides[index]?.output === undefined && typeof behavior.output === "string" && !path.isAbsolute(behavior.output)) {
-			behavior = { ...behavior, output: path.join("parallel-0", `${index}-${task.agent}`, behavior.output) };
+			behavior = { ...behavior, output: path.join("parallel-0", `${index}-${sanitizeParallelAgentSegment(task.agent)}`, behavior.output) };
 		}
 		return behavior;
 	});
@@ -3092,7 +3098,7 @@ async function runParallelPath(data: ExecutionContextData, deps: ExecutorDeps): 
 		if (duplicateOutputError) return buildParallelModeError(duplicateOutputError);
 		for (let index = 0; index < tasks.length; index++) {
 			const taskCwd = resolveParallelTaskCwd(tasks[index]!, effectiveCwd, worktreeSetup, index);
-			const outputPath = resolveSingleOutputPath(behaviors[index]?.output, ctx.cwd, taskCwd, outputBaseDir);
+			const outputPath = resolveSingleOutputPath(behaviors[index]?.output, ctx.cwd, taskCwd, outputBaseDir, outputAllowedRoots(ctx.cwd, taskCwd, outputBaseDir));
 			const validationError = validateFileOnlyOutputMode(behaviors[index]?.outputMode, outputPath, `Parallel task ${index + 1} (${tasks[index]!.agent})`);
 			if (validationError) return buildParallelModeError(validationError);
 		}
@@ -3400,7 +3406,8 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 		task = wrapForkTask(task);
 	}
 	const cleanTask = task;
-	const outputPath = resolveSingleOutputPath(effectiveOutput, ctx.cwd, effectiveCwd, resolveSingleRunOutputBaseDir(deps, artifactsDir, runId));
+	const outputBaseDir = resolveSingleRunOutputBaseDir(deps, artifactsDir, runId);
+	const outputPath = resolveSingleOutputPath(effectiveOutput, ctx.cwd, effectiveCwd, outputBaseDir, outputAllowedRoots(ctx.cwd, effectiveCwd, outputBaseDir));
 	const validationError = validateFileOnlyOutputMode(effectiveOutputMode, outputPath, `Single run (${params.agent})`);
 	if (validationError) {
 		return { content: [{ type: "text", text: validationError }], isError: true, details: { mode: "single", results: [] } };
@@ -3459,6 +3466,7 @@ async function runSinglePath(data: ExecutionContextData, deps: ExecutorDeps): Pr
 			artifactConfig,
 			maxOutput: params.maxOutput,
 			outputPath,
+			outputAllowedRoots: outputAllowedRoots(ctx.cwd, effectiveCwd, outputBaseDir),
 			outputMode: effectiveOutputMode,
 			maxSubagentDepth,
 			waitToolEnabled: deps.waitToolEnabled,

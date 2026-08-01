@@ -11,6 +11,7 @@ import {
 	formatSavedOutputReference,
 	injectOutputPathSystemPrompt,
 	injectSingleOutputInstruction,
+	isOutputPathSafe,
 	normalizeSingleOutputOverride,
 	resolveSingleOutput,
 	resolveSingleOutputPath,
@@ -78,6 +79,32 @@ describe("resolveSingleOutputPath", () => {
 	it("resolves relative output paths against an explicit artifact base", () => {
 		const resolved = resolveSingleOutputPath("reviews/report.md", "/runtime", "/requested", "/repo/.pi-subagents/artifacts/outputs/run-1");
 		assert.equal(resolved, path.resolve("/repo/.pi-subagents/artifacts/outputs/run-1", "reviews/report.md"));
+	});
+
+	it("rejects absolute output paths outside allowed roots", () => {
+		assert.throws(
+			() => resolveSingleOutputPath("/etc/passwd", "/repo", "/repo", undefined, ["/repo", os.tmpdir()]),
+			/outside allowed directories/,
+		);
+	});
+
+	it("allows package-derived artifact bases outside the project root", () => {
+		const artifactRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-artifacts-"));
+		tempDirs.push(artifactRoot);
+		const resolved = resolveSingleOutputPath("report.md", "/repo", "/repo", artifactRoot, ["/repo"]);
+		assert.equal(resolved, path.join(artifactRoot, "report.md"));
+	});
+
+	it("rejects path-prefix siblings and symlink escapes", { skip: process.platform === "win32" ? "symlink behavior differs on Windows" : undefined }, () => {
+		assert.equal(isOutputPathSafe("/repo2/out.md", ["/repo"]), false);
+		const allowedDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-safe-root-"));
+		const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-outside-root-"));
+		tempDirs.push(allowedDir, outsideDir);
+		const outsideFile = path.join(outsideDir, "target.md");
+		fs.writeFileSync(outsideFile, "outside", "utf-8");
+		const linkPath = path.join(allowedDir, "link.md");
+		fs.symlinkSync(outsideFile, linkPath);
+		assert.equal(isOutputPathSafe(linkPath, [allowedDir]), false);
 	});
 });
 
@@ -159,7 +186,38 @@ describe("resolveSingleOutput", () => {
 
 		assert.equal(result.fullOutput, "fallback output");
 		assert.equal(result.savedPath, undefined);
-		assert.match(result.saveError ?? "", /Failed to read changed output file/);
+		assert.match(result.saveError ?? "", /not a regular file/);
+	});
+
+	it("rejects hard-linked output files before reading or truncating", { skip: process.platform === "win32" ? "hard-link behavior differs on Windows" : undefined }, () => {
+		const allowedDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-output-hardlink-"));
+		const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-output-victim-"));
+		tempDirs.push(allowedDir, outsideDir);
+		const victimPath = path.join(outsideDir, "victim.md");
+		const outputPath = path.join(allowedDir, "output.md");
+		fs.writeFileSync(victimPath, "do not overwrite", "utf-8");
+		fs.linkSync(victimPath, outputPath);
+		const before = { exists: false };
+		const result = resolveSingleOutput(outputPath, "fallback output", before, [allowedDir]);
+		assert.equal(result.savedPath, undefined);
+		assert.match(result.saveError ?? "", /unsafe hard-link count/);
+		assert.equal(fs.readFileSync(victimPath, "utf-8"), "do not overwrite");
+	});
+
+	it("revalidates allowed roots before persisting fallback output", { skip: process.platform === "win32" ? "symlink behavior differs on Windows" : undefined }, () => {
+		const allowedDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-output-allowed-"));
+		const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagents-output-outside-"));
+		tempDirs.push(allowedDir, outsideDir);
+		const outputDir = path.join(allowedDir, "nested");
+		fs.mkdirSync(outputDir);
+		const outputPath = path.join(outputDir, "review.md");
+		const before = captureSingleOutputSnapshot(outputPath);
+		fs.rmdirSync(outputDir);
+		fs.symlinkSync(outsideDir, outputDir);
+		const result = resolveSingleOutput(outputPath, "fallback output", before, [allowedDir]);
+		assert.equal(result.savedPath, undefined);
+		assert.match(result.saveError ?? "", /outside allowed directories/);
+		assert.equal(fs.existsSync(path.join(outsideDir, "review.md")), false);
 	});
 });
 
