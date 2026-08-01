@@ -101,7 +101,7 @@ function openedDescriptorPath(fd: number): string | undefined {
 	return undefined;
 }
 
-function validateOpenedDescriptor(fd: number, allowedRoots: string[] | undefined): string | undefined {
+function validateOpenedDescriptor(fd: number, allowedRoots: string[] | undefined, expectedPath?: string): string | undefined {
 	let stat: fs.Stats;
 	try {
 		stat = fs.fstatSync(fd);
@@ -113,6 +113,14 @@ function validateOpenedDescriptor(fd: number, allowedRoots: string[] | undefined
 	if (!allowedRoots?.length) return undefined;
 	const openedPath = openedDescriptorPath(fd);
 	if (openedPath && isOutputPathSafe(openedPath, allowedRoots)) return undefined;
+	if (!openedPath && expectedPath && isOutputPathSafe(expectedPath, allowedRoots)) {
+		try {
+			const pathStat = fs.lstatSync(expectedPath);
+			if (!pathStat.isSymbolicLink() && pathStat.isFile() && pathStat.dev === stat.dev && pathStat.ino === stat.ino) return undefined;
+		} catch {
+			// Fall through to the fail-closed error below.
+		}
+	}
 	return `Refusing output file descriptor outside allowed directories. Allowed roots: ${allowedRoots.map((root) => path.resolve(root)).join(", ")}`;
 }
 
@@ -237,7 +245,7 @@ function persistSingleOutput(
 			fd = fs.openSync(outputPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollow, 0o600);
 		}
 		try {
-			const descriptorValidation = validateOpenedDescriptor(fd, allowedRoots);
+			const descriptorValidation = validateOpenedDescriptor(fd, allowedRoots, outputPath);
 			if (descriptorValidation) return { error: descriptorValidation };
 			fs.ftruncateSync(fd, 0);
 			fs.writeFileSync(fd, fullOutput, "utf-8");
@@ -283,7 +291,7 @@ export function resolveSingleOutput(
 			const noFollow = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
 			const fd = fs.openSync(outputPath, fs.constants.O_RDONLY | noFollow);
 			try {
-				const descriptorValidation = validateOpenedDescriptor(fd, allowedRoots);
+				const descriptorValidation = validateOpenedDescriptor(fd, allowedRoots, outputPath);
 				if (descriptorValidation) return { fullOutput: fallbackOutput, saveError: descriptorValidation };
 				return { fullOutput: fs.readFileSync(fd, "utf-8"), savedPath: outputPath };
 			} finally {
